@@ -17,6 +17,21 @@ from cloud_drive_sync.util.logging import get_logger
 log = get_logger("drive.mock")
 
 
+def _stored_path(meta: dict[str, Any]) -> Path | None:
+    """The file on disk backing a metadata entry, or ``None`` when there is none.
+
+    Folder entries carry no ``_local_path`` at all, and ``Path("")`` is
+    ``Path(".")`` -- a directory that exists. Defaulting the lookup to the empty
+    string therefore handed every caller the process working directory to hash,
+    read, unlink or rename, which is what made the demo remote poll fail every
+    cycle with ``Is a directory: '.'`` (#62).
+    """
+    raw = meta.get("_local_path")
+    if not raw:
+        return None
+    return Path(raw)
+
+
 class MockDriveClient:
     """Drop-in replacement for DriveClient that uses a local directory as fake Drive storage.
 
@@ -175,15 +190,16 @@ class MockDriveClient:
 
         meta = self._files[file_id]
         if new_name:
-            old_path = Path(meta.get("_local_path", ""))
-            new_path = old_path.parent / new_name
-            if old_path.exists():
-                await asyncio.to_thread(old_path.rename, new_path)
+            old_path = _stored_path(meta)
+            if old_path is not None:
+                new_path = old_path.parent / new_name
+                if old_path.is_file():
+                    await asyncio.to_thread(old_path.rename, new_path)
+                meta["_local_path"] = str(new_path)
             meta["name"] = new_name
-            meta["_local_path"] = str(new_path)
 
         if content_path:
-            dest = Path(meta.get("_local_path", self._remote_root / meta["name"]))
+            dest = _stored_path(meta) or self._remote_root / meta["name"]
             await asyncio.to_thread(shutil.copy2, content_path, str(dest))
             meta["md5Checksum"] = self._compute_md5(dest)
             meta["size"] = str(dest.stat().st_size)
@@ -218,12 +234,13 @@ class MockDriveClient:
         meta["parents"] = [new_parent_id]
 
         if new_name:
-            old_path = Path(meta.get("_local_path", ""))
-            new_path = old_path.parent / new_name
-            if old_path.exists():
-                await asyncio.to_thread(old_path.rename, new_path)
+            old_path = _stored_path(meta)
+            if old_path is not None:
+                new_path = old_path.parent / new_name
+                if old_path.is_file():
+                    await asyncio.to_thread(old_path.rename, new_path)
+                meta["_local_path"] = str(new_path)
             meta["name"] = new_name
-            meta["_local_path"] = str(new_path)
 
         meta["modifiedTime"] = datetime.now(UTC).isoformat()
         log.debug("Mock moved: %s -> parent=%s name=%s", file_id, new_parent_id, new_name)
@@ -232,8 +249,8 @@ class MockDriveClient:
     async def delete_file(self, file_id: str) -> None:
         if file_id in self._files:
             meta = self._files.pop(file_id)
-            local_path = Path(meta.get("_local_path", ""))
-            if local_path.exists():
+            local_path = _stored_path(meta)
+            if local_path is not None and local_path.is_file():
                 await asyncio.to_thread(local_path.unlink)
             # Remove from parent's children
             for children in self._children.values():
@@ -251,8 +268,8 @@ class MockDriveClient:
         if file_id not in self._files:
             raise FileNotFoundError(f"Mock file not found: {file_id}")
         meta = self._files[file_id]
-        local_path = Path(meta.get("_local_path", ""))
-        if local_path.exists():
+        local_path = _stored_path(meta)
+        if local_path is not None and local_path.is_file():
             return await asyncio.to_thread(local_path.read_bytes)
         return b""
 
@@ -385,8 +402,19 @@ class MockChangePoller:
                     )
                 continue
 
-            local_path = Path(meta.get("_local_path", ""))
-            if local_path.exists():
+            if meta.get("mimeType") == self._client.folder_mime_type:
+                # A folder has no bytes to hash and no backing file. Letting it
+                # reach the md5 branch made _compute_md5 open "." (#62); letting
+                # it reach the "disappeared" branch below would be worse still --
+                # every poll would report the demo folders as remotely deleted,
+                # and they are tracked entries, so that plans a local delete.
+                continue
+
+            local_path = _stored_path(meta)
+            if local_path is None:
+                continue
+
+            if local_path.is_file():
                 current_md5 = self._client._compute_md5(local_path)
                 if current_md5 != meta.get("md5Checksum"):
                     # File content changed on disk
@@ -486,11 +514,11 @@ class MockFileOperations:
         temp_path: str | None = None,
     ) -> tuple[Path, float, int, float]:
         meta = await self._client.get_file(remote_id)
-        remote_file = Path(meta.get("_local_path", ""))
+        remote_file = _stored_path(meta)
 
         local_path.parent.mkdir(parents=True, exist_ok=True)
 
-        if remote_file.exists():
+        if remote_file is not None and remote_file.is_file():
             await asyncio.to_thread(shutil.copy2, str(remote_file), str(local_path))
         else:
             local_path.touch()
