@@ -12,6 +12,7 @@ Daemon:
   stop                             Stop the running daemon
   status                           Check if daemon is running
   auth                             Run OAuth2 flow (legacy, for Google Drive)
+  gen-token                        Print a random token for --http-token
 
 Accounts:
   account add [--provider P]       Add a new cloud account
@@ -27,11 +28,19 @@ Sync Control:
   sync [pair_id]                   Trigger an immediate sync
   pause [pair_id]                  Pause syncing
   resume [pair_id]                 Resume syncing
+  stop-activity [--account E]      Stop everything, cancelling transfers
+  resume-activity [--account E]    Undo stop-activity
 
 Monitoring:
   activity [--limit N]             Show recent sync activity
   conflicts                        Show unresolved conflicts
   resolve <conflict_id> <resolution>   Resolve a conflict
+
+Maintenance:
+  deletions list                   Deletion batches the fail-safe refused
+  deletions approve <pair_id>      Let blocked deletions proceed
+  deletions reject <pair_id>       Refuse blocked deletions
+  repair [pair_id] [--dry-run]     Delete zero-byte remote stubs
 
 Web UI sign-in:
   user set <name> [--password P]   Create or replace the web UI account
@@ -72,19 +81,9 @@ cloud-drive-sync start --foreground
 # Start in demo mode (no real cloud account needed)
 cloud-drive-sync start --demo
 
-# Inspect and resolve deletions the fail-safe blocked
-cloud-drive-sync deletions list
-cloud-drive-sync deletions approve 0
-cloud-drive-sync deletions reject 0
-
 # Generate a token, then require it on the API and web UI
 cloud-drive-sync gen-token
 cloud-drive-sync start --foreground --http-port 8080 --http-token "$TOKEN"
-
-# Stop ALL activity immediately, cancelling transfers in progress
-cloud-drive-sync stop-activity
-cloud-drive-sync stop-activity --account you@example.com
-cloud-drive-sync resume-activity
 
 # Start with HTTP REST API and web UI
 cloud-drive-sync start --foreground --http-port 8080
@@ -133,6 +132,22 @@ Run the Google Drive OAuth2 authorization flow directly (legacy command). For mu
 ```bash
 cloud-drive-sync auth
 ```
+
+### `gen-token`
+
+Print a strong random token, for use with `--http-token` or `--mcp-token`. Needs no
+running daemon — it is the first thing you run, before anything is up.
+
+```bash
+cloud-drive-sync gen-token
+
+# The usual shape: generate once, then require it
+TOKEN=$(cloud-drive-sync gen-token)
+cloud-drive-sync start --foreground --http-port 8080 --http-token "$TOKEN"
+```
+
+A new install generates a token automatically; an existing install without one is
+unauthenticated. See [Installation](Installation) for where it is stored.
 
 ---
 
@@ -392,6 +407,33 @@ cloud-drive-sync resume 0
 
 As with `pause`, both id forms are accepted and an unmatched id exits non-zero.
 
+### `stop-activity`
+
+Stop **all** sync activity immediately, cancelling transfers that are in progress.
+
+Unlike `pause`, which lets in-flight transfers finish, this cancels them. The stop
+persists across a daemon restart, so it stays in force until you undo it.
+
+```bash
+# Stop everything
+cloud-drive-sync stop-activity
+
+# Stop one account only
+cloud-drive-sync stop-activity --account you@example.com
+```
+
+### `resume-activity`
+
+Undo a `stop-activity`.
+
+```bash
+# Resume everything
+cloud-drive-sync resume-activity
+
+# Resume one account only
+cloud-drive-sync resume-activity --account you@example.com
+```
+
 ---
 
 ## Monitoring
@@ -456,6 +498,51 @@ cloud-drive-sync resolve 1 keep_both
 | `keep_local` | Overwrite the remote file with the local version |
 | `keep_remote` | Overwrite the local file with the remote version |
 | `keep_both` | Keep both; the remote copy is renamed (e.g. `file (conflict).txt`) |
+
+---
+
+## Maintenance
+
+### `deletions`
+
+Inspect and resolve deletions that the delete fail-safe refused to carry out. When a
+sync pass would remove more than the configured threshold, the batch is held rather
+than applied, and the pair pauses until you decide.
+
+```bash
+# Show the batches the fail-safe refused
+cloud-drive-sync deletions list
+
+# Let a batch proceed, by pair id
+cloud-drive-sync deletions approve 0
+
+# Refuse it; the pair resumes without deleting anything
+cloud-drive-sync deletions reject 0
+```
+
+See [Configuration](Configuration) for the thresholds that decide when a batch is held.
+
+### `repair`
+
+Delete zero-byte remote stubs left behind by failed uploads.
+
+Scans each sync pair for remote files that are 0 bytes while the local copy has
+content, removes them from the remote, and clears the stored sync state. The next
+sync cycle then re-uploads the correct files.
+
+```bash
+# Report stubs without deleting anything
+cloud-drive-sync repair --dry-run
+
+# Repair every pair
+cloud-drive-sync repair
+
+# Repair one pair, using the id `pair list` prints
+cloud-drive-sync repair 0
+```
+
+An id matching no pair exits non-zero rather than reporting that everything is
+healthy.
 
 ---
 

@@ -283,14 +283,28 @@ def test_gen_token_does_not_need_a_running_daemon(runner, fake_daemon):
     assert fake_daemon.calls == []
 
 
-# ── The documented commands all exist ───────────────────────────────────
+# ── Code and docs agree on the command list, in both directions ─────────
+
+#: Commands deliberately left out of the docs/CLI.md quick reference.
+#:
+#: The exemption lives here rather than being implied by the docs' silence, so
+#: that dropping a command from the reference is a visible decision (#61). Keep
+#: it short and say why: anything on this list is invisible to users reading the
+#: docs, which for a user-facing command is a bug, not a style choice.
+UNDOCUMENTED_BY_DESIGN = {
+    # Installs/removes the Nautilus overlay. A one-off, desktop-only setup step
+    # that install.sh runs for the user; documented as part of installation
+    # rather than as a command people invoke themselves.
+    "install-nautilus",
+    "uninstall-nautilus",
+}
 
 
-def test_every_command_documented_in_the_quick_reference_exists(runner):
-    """Guards against docs/CLI.md promising a command that was renamed or removed.
+def _quick_reference_commands() -> set[str]:
+    """The top-level command names named in the docs/CLI.md quick-reference block.
 
-    Only the top-level command names are checked; options are covered by the tests
-    above that assert what actually reaches the daemon.
+    Both directions of the contract parse the block through this one helper, so
+    they cannot drift in what they consider "documented".
     """
     import pathlib
     import re
@@ -310,7 +324,47 @@ def test_every_command_documented_in_the_quick_reference_exists(runner):
         first = line.split()[0]
         if first.isalpha() or "-" in first:
             documented.add(first)
+    return documented
+
+
+def test_every_command_documented_in_the_quick_reference_exists(runner):
+    """Guards against docs/CLI.md promising a command that was renamed or removed.
+
+    Only the top-level command names are checked; options are covered by the tests
+    above that assert what actually reaches the daemon.
+    """
+    documented = _quick_reference_commands()
 
     available = set(cli_mod.cli.commands)
     missing = {c for c in documented if c not in available}
     assert not missing, f"docs/CLI.md documents commands that do not exist: {sorted(missing)}"
+
+
+def test_every_command_appears_in_the_quick_reference(runner):
+    """The direction that actually rots (#61).
+
+    The check above only fires when the docs name a command that no longer exists.
+    Adding a command to cli.py and never documenting it used to pass green, so a
+    new command shipped invisible and docs/CLI.md — the source of truth the wiki
+    syncs from — quietly fell behind the code.
+    """
+    documented = _quick_reference_commands()
+
+    available = set(cli_mod.cli.commands)
+    undocumented = available - documented - UNDOCUMENTED_BY_DESIGN
+    assert not undocumented, (
+        "these commands exist but are not in the docs/CLI.md quick reference: "
+        f"{sorted(undocumented)}. Add them to the reference block, or to "
+        "UNDOCUMENTED_BY_DESIGN with a reason."
+    )
+
+
+def test_the_undocumented_allowlist_has_no_stale_entries(runner):
+    """An allowlist nobody prunes re-creates the hole it was added to close.
+
+    Without this, renaming or deleting an exempt command leaves its name behind
+    and the exemption silently covers nothing — one-directional again.
+    """
+    available = set(cli_mod.cli.commands)
+    stale = UNDOCUMENTED_BY_DESIGN - available
+    assert not stale, f"UNDOCUMENTED_BY_DESIGN names commands that no longer exist: {sorted(stale)}"
