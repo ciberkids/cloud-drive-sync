@@ -34,6 +34,7 @@ class RequestHandler:
         self._db = None
         self._drive_client = None
         self._webhook_delivery = None
+        self._sync_feed = None
         self._start_time = time.monotonic()
         self._pid = os.getpid()
 
@@ -50,6 +51,7 @@ class RequestHandler:
             "resume_sync": self._resume_sync,
             "get_activity_log": self._get_activity_log,
             "get_conflicts": self._get_conflicts,
+            "get_recent_synced_files": self._get_recent_synced_files,
             "start_auth": self._start_auth,
             "logout": self._logout,
             "list_remote_folders": self._list_remote_folders,
@@ -1035,6 +1037,25 @@ class RequestHandler:
             })
 
         return result
+
+    async def _get_recent_synced_files(self, params: dict) -> dict:
+        """Files recently uploaded or downloaded, batched per sync pass.
+
+        ``since`` is the ``latest_seq`` from a previous call, so a poller sees each
+        batch once. Held in memory only: a daemon restart starts a new ``epoch``.
+        """
+        feed = self._sync_feed
+        if feed is None:
+            return {"epoch": 0, "latest_seq": 0, "dropped": False, "batches": []}
+        return feed.since(
+            seq=int(params.get("since", 0) or 0),
+            limit=int(params.get("limit", 20) or 20),
+            pair_id=params.get("pair_id") or None,
+        )
+
+    def set_sync_feed(self, feed) -> None:
+        """Give the handler the feed that records completed sync passes."""
+        self._sync_feed = feed
 
     async def _get_conflicts(self, params: dict) -> list[dict]:
         db = self._db or (self._engine._db if self._engine else None)

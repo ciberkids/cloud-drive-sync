@@ -74,7 +74,7 @@ Cloud Drive Sync runs in two modes:
 
 The HTTP server (web UI + REST API) starts with `--http-port 8080`. Docker containers enable it by default. Headless does not mean CLI-only — the daemon serves the same web UI as the desktop app from its own process, with no separate web server to run.
 
-An **MCP server** for AI assistants (Claude Desktop, Claude Code, any MCP client) starts with `--mcp-port 8081`, or `CDS_MCP_PORT=8081` in a container. It is off by default and read-only unless you add `--mcp-allow-writes`, so an assistant can answer "is sync healthy?" or "why hasn't this file uploaded?" without being able to change anything. See [MCP Server](https://github.com/ciberkids/cloud-drive-sync/wiki/Daemon#mcp-server-for-ai-assistants).
+An **MCP server** for AI assistants (Claude Desktop, Claude Code, any MCP client) starts with `--mcp-port 8081`, or `CDS_MCP_PORT=8081` in a container. It is off by default and read-only unless you add `--mcp-allow-writes`, so an assistant can answer "is sync healthy?" or "why hasn't this file uploaded?" without being able to change anything. Clients can subscribe to be told when new files are synced. See [MCP Server](https://github.com/ciberkids/cloud-drive-sync/wiki/Daemon#mcp-server-for-ai-assistants).
 
 > 🔑 A **new install** generates a web UI access token on first start and prints it to the log. An install that already has a config file is left as it was, so an upgrade cannot lock you out — it stays unauthenticated until you set `--http-token` / `CDS_HTTP_TOKEN` or `[http] token`.
 >

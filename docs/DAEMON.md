@@ -683,7 +683,29 @@ In Claude Code: `claude mcp add --transport http cloud-drive-sync http://localho
 | `get_sync_rules` | Include/exclude rules for a pair |
 | `get_bandwidth_limits` | Current throttles |
 | `get_file_status` | Why one specific file has or hasn't synced |
+| `get_recent_synced_files` | Files recently uploaded or downloaded, batched per sync pass (see [New-file notifications](#new-file-notifications)) |
 | `list_remote_folders` | Browse cloud folders when choosing a target |
+
+### New-file notifications
+
+An assistant can be told when files have been synced, instead of polling for them. Nothing needs enabling: it is on whenever the MCP server is.
+
+| | |
+|---|---|
+| Resource | `cloud-drive-sync://synced/recent` |
+| Read side | `get_recent_synced_files` tool, or reading the resource |
+| Granularity | One batch per sync pass that moved files, not one event per file |
+
+A batch lists up to 20 paths per direction and counts the rest (`more`), so a first sync of thousands of files is one notification. Deletions, folder creation and errors do not produce one — `get_activity_log` covers those.
+
+**How it works.** A notification carries only the resource's URI, not the change. So a subscribed client is told *that* something arrived, then calls `get_recent_synced_files` with `since=<latest_seq from its last call>` to learn *what*. Each call returns `epoch`, `latest_seq`, `dropped` and `batches`:
+
+- `dropped: true` — batches you never saw have aged out (the daemon keeps the last 100).
+- a changed `epoch` — the daemon restarted and `seq` numbering began again; start from `since=0`.
+
+**Who receives the push.** Delivery uses `subscriptions/listen`, from the 2026-07-28 MCP protocol, so the transport stays stateless and nothing changes for existing clients. A client on an older protocol version cannot receive server-initiated messages over a stateless endpoint, so it should poll `get_recent_synced_files` — same data, no push. The batches are held in memory only.
+
+The paths sent are the same ones `get_activity_log` already returns; the feed discloses nothing more.
 
 **State-changing — only with `--mcp-allow-writes`**
 

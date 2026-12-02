@@ -54,6 +54,9 @@ class Daemon:
         self._mcp_allow_writes = mcp_allow_writes
         self._mcp_allowed_hosts = mcp_allowed_hosts
         self._mcp_server = None
+        from cloud_drive_sync.mcp.feed import SyncFeed
+
+        self._sync_feed = SyncFeed()
         self._config: Config | None = None
         self._db: Database | None = None
         self._engine: SyncEngine | None = None
@@ -313,6 +316,7 @@ class Daemon:
             handler.set_shutdown_callback(lambda: self._shutdown_event.set())
             handler.set_db(self._db)
             self._handler = handler
+            handler.set_sync_feed(self._sync_feed)
             self._ipc_server = IpcServer(handler)
             await self._ipc_server.start()
 
@@ -383,6 +387,7 @@ class Daemon:
             allow_writes=self._mcp_allow_writes,
             allowed_hosts=self._mcp_allowed_hosts or None,
             auth_token=self._mcp_token,
+            feed=self._sync_feed,
         )
         try:
             await self._mcp_server.start()
@@ -625,6 +630,10 @@ class Daemon:
         subscriber alongside the IPC notifier -- which is the whole reason the engine
         grew a bus instead of a single callback slot.
         """
+        if self._engine is not None:
+            # Same trigger as webhooks: every path that creates an engine calls this.
+            # subscribe() ignores duplicates, so a repeat call is harmless.
+            self._engine.bus.subscribe(self._sync_feed)
         if self._engine is None or self._webhook_delivery is not None:
             return
         from cloud_drive_sync import __version__

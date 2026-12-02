@@ -112,6 +112,21 @@ READ_TOOLS: tuple[McpTool, ...] = (
         }),
     ),
     McpTool(
+        "get_recent_synced_files",
+        "get_recent_synced_files",
+        "Files recently uploaded or downloaded, one batch per sync pass, oldest first. "
+        "Pass since=<latest_seq from your last call> to see only new batches. Each batch "
+        "lists up to 20 paths per direction and counts the rest under 'more'. 'dropped' "
+        "means batches you never saw have aged out; a changed 'epoch' means the daemon "
+        "restarted and seq numbering began again. Subscribe to the resource "
+        "cloud-drive-sync://synced/recent to be told when there is something new.",
+        _schema({
+            "since": {"type": "integer", "minimum": 0, "default": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+            "pair_id": {"type": "string", "description": "Only this pair. Defaults to all pairs."},
+        }),
+    ),
+    McpTool(
         "list_conflicts",
         "get_conflicts",
         "Unresolved sync conflicts awaiting a decision. Each has a conflict_id "

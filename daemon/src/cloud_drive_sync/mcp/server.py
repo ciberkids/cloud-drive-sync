@@ -17,6 +17,7 @@ from typing import Any
 
 from cloud_drive_sync.http import auth as auth_mod
 from cloud_drive_sync.mcp.catalog import ToolNotAvailable, dispatch, tools_for
+from cloud_drive_sync.mcp.feed import RECENT_FILES_URI, SyncFeed
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("mcp.server")
@@ -31,7 +32,10 @@ storage (Google Drive, Nextcloud, Dropbox, OneDrive, Box).
 
 Start with get_status for overall health, then get_activity_log with \
 filter="error" to investigate failures, and get_file_status for a specific file \
-that has not synced. Sync pairs are identified by pair_id like "pair_0"; most \
+that has not synced. To learn when new files arrive, subscribe to the resource \
+cloud-drive-sync://synced/recent (the notification carries no detail; then call \
+get_recent_synced_files with since=<last latest_seq>). Not every client receives \
+notifications, so polling get_recent_synced_files works too. Sync pairs are identified by pair_id like "pair_0"; most \
 tools default to the first pair when it is omitted.
 
 This server may be read-only. If a tool you need is not listed, the daemon was \
@@ -76,6 +80,7 @@ class McpServer:
         allow_writes: bool = False,
         allowed_hosts: tuple[str, ...] | None = None,
         auth_token: str | None = None,
+        feed: SyncFeed | None = None,
     ) -> None:
         self._handler = handler
         self._host = host
@@ -85,6 +90,10 @@ class McpServer:
         self._allowed_hosts = tuple(allowed_hosts) if allowed_hosts else DEFAULT_ALLOWED_HOSTS
         self._uvicorn: Any = None
         self._task: asyncio.Task | None = None
+        self._feed = feed
+        self._listen: Any = None
+        self._unsubscribe_feed: Any = None
+        self._publishing: set[asyncio.Task] = set()
 
     # ── MCP protocol surface ────────────────────────────────────────
 
@@ -134,6 +143,10 @@ class McpServer:
                 ]
             )
 
+        extra: dict[str, Any] = {}
+        if self._feed is not None:
+            extra = self._push_handlers(types)
+
         # Without an explicit version the SDK reports its own, so an assistant
         # would tell the user their daemon is version 2.0.0.
         return LowLevelServer(
@@ -142,7 +155,71 @@ class McpServer:
             instructions=INSTRUCTIONS,
             on_list_tools=_on_list_tools,
             on_call_tool=_on_call_tool,
+            **extra,
         )
+
+    def _push_handlers(self, types: Any) -> dict[str, Any]:
+        """Resource and ``subscriptions/listen`` handlers for new-file notifications.
+
+        The transport stays stateless, so nothing changes for existing clients. Push
+        therefore rides ``subscriptions/listen`` (a request whose response is the
+        stream), which a client on the 2026-07-28 protocol opens; an older client has
+        no stateless way to receive server messages and polls
+        ``get_recent_synced_files`` instead, which returns the same batches.
+        """
+        from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler, ResourceUpdated
+
+        feed = self._feed
+        bus = InMemorySubscriptionBus()
+        self._listen = ListenHandler(bus)
+
+        def _on_batch(_batch: Any) -> None:
+            # Called inline from the sync engine's event bus: schedule, never await,
+            # so a slow listener cannot hold up a sync pass.
+            try:
+                task = asyncio.get_running_loop().create_task(
+                    bus.publish(ResourceUpdated(uri=RECENT_FILES_URI))
+                )
+            except RuntimeError:
+                return
+            self._publishing.add(task)
+            task.add_done_callback(self._publishing.discard)
+
+        self._unsubscribe_feed = feed.subscribe(_on_batch)
+
+        async def _on_list_resources(_ctx: Any, _params: Any) -> Any:
+            return types.ListResourcesResult(
+                resources=[
+                    types.Resource(
+                        name="recent-synced-files",
+                        uri=RECENT_FILES_URI,
+                        description=(
+                            "Files recently uploaded or downloaded, batched per sync "
+                            "pass. Subscribe to be told when new ones arrive."
+                        ),
+                        mime_type="application/json",
+                    )
+                ]
+            )
+
+        async def _on_read_resource(_ctx: Any, params: Any) -> Any:
+            if str(params.uri) != RECENT_FILES_URI:
+                raise ValueError(f"Unknown resource: {params.uri}")
+            return types.ReadResourceResult(
+                contents=[
+                    types.TextResourceContents(
+                        uri=RECENT_FILES_URI,
+                        mime_type="application/json",
+                        text=json.dumps(feed.since(0, 20), indent=2, default=str),
+                    )
+                ]
+            )
+
+        return {
+            "on_list_resources": _on_list_resources,
+            "on_read_resource": _on_read_resource,
+            "on_subscriptions_listen": self._listen,
+        }
 
     @staticmethod
     def _error_result(types: Any, message: str) -> Any:
@@ -284,6 +361,12 @@ class McpServer:
             log.error("MCP server stopped unexpectedly: %r", exc)
 
     async def stop(self) -> None:
+        if self._unsubscribe_feed is not None:
+            self._unsubscribe_feed()
+            self._unsubscribe_feed = None
+        if self._listen is not None:
+            # End open listen streams so uvicorn is not left waiting on them.
+            self._listen.close()
         if self._uvicorn is not None:
             self._uvicorn.should_exit = True
         if self._task is not None:
