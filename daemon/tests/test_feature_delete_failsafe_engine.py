@@ -184,8 +184,9 @@ async def test_local_deletions_are_gated_too(engine):
 def test_every_executor_call_site_is_gated():
     """Source-level check, because the tests above call the guard directly.
 
-    The engine hands work to the executor from three places — initial sync, the
-    local change loop, and the remote change handler. Removing the guard from any
+    The engine hands work to the executor from four places — initial sync, the
+    local change loop, the local folder moves it runs ahead of that loop's plan,
+    and the remote change handler. Removing the guard from any
     one of them would leave that path unprotected while every test above still
     passed, so the wiring itself is asserted here.
 
@@ -203,12 +204,12 @@ def test_every_executor_call_site_is_gated():
 
     # One execute_all is the executor's own definition reference in this module's
     # imports; count the call sites in the engine and require a guard for each.
-    assert len(execute_calls) == 3, (
-        f"expected 3 executor call sites, found {len(execute_calls)} — "
+    assert len(execute_calls) == 4, (
+        f"expected 4 executor call sites, found {len(execute_calls)} — "
         "a new one may need gating too"
     )
-    assert len(guard_calls) == 3, (
-        f"only {len(guard_calls)} of 3 executor call sites are gated by the "
+    assert len(guard_calls) == 4, (
+        f"only {len(guard_calls)} of 4 executor call sites are gated by the "
         "delete fail-safe"
     )
 

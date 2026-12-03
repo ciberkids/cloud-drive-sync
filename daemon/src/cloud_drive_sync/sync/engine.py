@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from cloud_drive_sync.config import Config, SyncPair
 from cloud_drive_sync.db.database import Database
-from cloud_drive_sync.db.models import ChangeToken, ConflictRecord, SyncLogEntry
+from cloud_drive_sync.db.models import ChangeToken, ConflictRecord, SyncEntry, SyncLogEntry
 from cloud_drive_sync.drive.changes import ChangePoller, RemoteChange
 from cloud_drive_sync.drive.client import DriveClient
 from cloud_drive_sync.drive.operations import FileOperations
@@ -684,12 +685,27 @@ class SyncEngine:
                     e.path: e for e in await self._db.get_all_entries(ps.pair_id)
                 }
 
+                changes, moved_any = await self._apply_local_folder_moves(
+                    ps, changes, stored_entries, local_root
+                )
+                if moved_any:
+                    stored_entries = {
+                        e.path: e for e in await self._db.get_all_entries(ps.pair_id)
+                    }
+                changes = self._expand_new_folders(ps, changes, local_root)
+                if not changes:
+                    continue
+
                 all_change_dicts = []
                 for change in changes:
                     change_data: dict = {
                         "path": change.path,
                         "source": "local",
-                        "deleted": change.change_type == ChangeType.DELETED,
+                        # Trust the disk over the event: a path that is gone by
+                        # the time the batch runs is a deletion, whatever event
+                        # last named it (a rename chain, a temp file).
+                        "deleted": change.change_type == ChangeType.DELETED
+                        or not (local_root / change.path).exists(),
                         "md5": None,
                         "mtime": 0,
                         "is_directory": change.is_directory,
@@ -730,6 +746,114 @@ class SyncEngine:
             except Exception as exc:
                 log.exception("Error processing local changes batch (%d changes)", len(changes))
                 await self._report_failure(ps, "Local sync", exc)
+
+    async def _apply_local_folder_moves(
+        self,
+        ps: PairStatus,
+        changes: list[LocalChange],
+        stored_entries: dict[str, SyncEntry],
+        local_root: Path,
+    ) -> tuple[list[LocalChange], bool]:
+        """Move renamed folders on the remote, one awaited call each, before the rest.
+
+        A folder move is one remote call that carries everything inside it, and
+        the stored paths beneath it are rewritten in the database. Run alongside
+        the rest of a batch, a delete of the old folder could race the moves of
+        its children, and trashing a folder on Drive trashes what it still holds.
+        So this runs first and alone, and nothing under the old path is planned
+        again in this pass, whatever happened to the move.
+
+        Returns the changes left to plan, and whether any stored path changed.
+        """
+        moves = [c for c in changes if c.change_type == ChangeType.MOVED and c.dest_path]
+        if not moves:
+            return changes, False
+
+        rest = [c for c in changes if c not in moves]
+        settled: list[str] = []
+        moved_any = False
+
+        for mv in moves:
+            src, dest = mv.path, mv.dest_path or ""
+            stored = stored_entries.get(src)
+            if stored is None:
+                # Never synced under its old name: the folder is new as far as
+                # the remote knows. Its contents are found by the folder scan.
+                rest.append(LocalChange(ChangeType.CREATED, dest, True))
+                continue
+
+            settled.append(src)
+            dest_taken = any(p == dest or p.startswith(dest + "/") for p in stored_entries)
+            if not stored.remote_id or not (local_root / dest).is_dir() or dest_taken:
+                log.warning(
+                    "Not moving folder %s -> %s on the remote (remote id: %s, "
+                    "destination is a folder: %s, destination tracked: %s); "
+                    "the next full sync reconciles it",
+                    src, dest, bool(stored.remote_id), (local_root / dest).is_dir(), dest_taken,
+                )
+                continue
+
+            actions = [SyncAction(
+                ActionType.MOVE, src, dest_path=dest, stored_entry=stored,
+                is_directory=True, reason="local folder rename",
+            )]
+            # Sync rules are not applied: like MKDIR, a folder carries no size,
+            # date or name pattern of its own that a rule could judge.
+            strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
+            actions = apply_strategy_overrides(actions, strategy)
+            actions = filter_actions_by_mode(actions, ps.pair.sync_mode)
+            if not actions or not ps.executor:
+                log.info("Folder rename %s -> %s not pushed (%s, %s)",
+                         src, dest, strategy, ps.pair.sync_mode)
+                continue
+            if not await self._may_execute(ps, actions):
+                continue
+
+            started = time.monotonic()
+            failed = await ps.executor.execute_all(actions)
+            moved_any = moved_any or not failed
+            await self._report_pass(
+                ps, summarise_actions(actions, failed), time.monotonic() - started
+            )
+
+        def _under_settled(path: str) -> bool:
+            return any(path == old or path.startswith(old + "/") for old in settled)
+
+        return [c for c in rest if not _under_settled(c.path)], moved_any
+
+    def _expand_new_folders(
+        self, ps: PairStatus, changes: list[LocalChange], local_root: Path
+    ) -> list[LocalChange]:
+        """Add what a newly appeared folder already holds.
+
+        A folder moved in from outside the sync root, or one whose old name was
+        never synced, arrives as one event: its files produce none of their own.
+        Duplicates of events the watcher did send are dropped by the planner's
+        per-path dedupe.
+        """
+        found: list[LocalChange] = []
+        for c in changes:
+            if c.change_type != ChangeType.CREATED or not c.is_directory:
+                continue
+            base = local_root / c.path
+            if not base.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(base):
+                rel_dir = Path(dirpath).relative_to(local_root).as_posix()
+                kept = []
+                for d in dirnames:
+                    rel = f"{rel_dir}/{d}"
+                    if ps.watcher is not None and ps.watcher.is_excluded(rel):
+                        continue
+                    kept.append(d)
+                    found.append(LocalChange(ChangeType.CREATED, rel, True))
+                dirnames[:] = kept
+                for f in filenames:
+                    rel = f"{rel_dir}/{f}"
+                    if ps.watcher is not None and ps.watcher.is_excluded(rel):
+                        continue
+                    found.append(LocalChange(ChangeType.CREATED, rel, False))
+        return changes + found
 
     async def _may_execute(self, ps: PairStatus, actions: list[SyncAction]) -> bool:
         """Both gates that stand between a plan and the executor.

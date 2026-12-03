@@ -523,6 +523,22 @@ class SyncExecutor:
             new_name=new_name,
         )
 
+        if action.is_directory:
+            # One remote call moved the folder with everything in it, and the
+            # children kept their remote ids: only their stored paths change.
+            moved = await self._db.move_sync_subtree(
+                action.path,
+                action.dest_path,
+                self._pair_id,
+                old_remote_id=remote_id,
+                new_remote_id=result.get("id"),
+            )
+            log.debug(
+                "Moved folder %s -> %s (remote %s, %d entries)",
+                action.path, action.dest_path, remote_id, moved,
+            )
+            return
+
         # Delete old DB entry
         await self._db.delete_sync_entry(action.path, self._pair_id)
 

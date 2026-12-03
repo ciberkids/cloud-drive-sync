@@ -89,6 +89,12 @@ class MockDriveClient:
                 h.update(chunk)
         return h.hexdigest()
 
+    def _rel_to_root(self, path: Path) -> str:
+        try:
+            return path.relative_to(self._remote_root).as_posix()
+        except ValueError:
+            return path.name
+
     def _generate_id(self) -> str:
         return f"mock_{uuid.uuid4().hex[:12]}"
 
@@ -240,6 +246,12 @@ class MockDriveClient:
                 if old_path.is_file():
                     await asyncio.to_thread(old_path.rename, new_path)
                 meta["_local_path"] = str(new_path)
+                # The poller matches files on disk by relativePath. Left at the old
+                # name, the next poll saw the old path vanish and the new one appear
+                # as a stranger: a removal for this id, now mapped to the renamed
+                # entry, plus a duplicate under a fresh id.
+                if "relativePath" in meta:
+                    meta["relativePath"] = self._rel_to_root(new_path)
             meta["name"] = new_name
 
         meta["modifiedTime"] = datetime.now(UTC).isoformat()
@@ -260,7 +272,18 @@ class MockDriveClient:
     async def trash_file(self, file_id: str) -> dict[str, Any]:
         if file_id not in self._files:
             raise FileNotFoundError(f"Mock file not found: {file_id}")
-        self._files[file_id]["trashed"] = True
+        meta = self._files[file_id]
+        meta["trashed"] = True
+        # Move the bytes out of the remote tree. Left in place, the next poll found
+        # an "unknown" file at that path, registered it under a new id, and the
+        # engine downloaded it back: a file deleted in demo mode reappeared.
+        path = _stored_path(meta)
+        if path is not None and path.is_file():
+            trash = self._remote_root.parent / f".{self._remote_root.name}.trash"
+            trash.mkdir(exist_ok=True)
+            dest = trash / file_id
+            await asyncio.to_thread(path.rename, dest)
+            meta["_local_path"] = str(dest)
         log.debug("Mock trashed: %s", file_id)
         return self._files[file_id]
 

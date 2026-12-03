@@ -135,6 +135,29 @@ sync_mode = "upload_only"
 ignore_hidden = true
 ```
 
+## Changes Made While the Daemon Runs
+
+The daemon watches each sync folder. It syncs these local changes as they happen:
+
+| You do this | The daemon does this on the remote |
+|---|---|
+| Create or edit a file | Uploads it. One edit gives one upload. |
+| Save with an editor that writes a temporary file and renames it over the original | Updates the original file. The temporary file is not synced when it is hidden. |
+| Delete a file or folder | Moves it to the remote trash. [Delete protection](#delete-protection) applies. |
+| Rename or move a file | Renames or moves the remote file. It does not upload it again, so the remote file keeps its ID, sharing and version history. |
+| Rename or move a folder | Renames or moves the remote folder in one operation. The files in it keep their remote IDs. |
+| Move a folder into the sync folder from outside | Uploads the folder and everything in it. |
+| Rename a file to a hidden name (`.name`) | Removes it from the remote, because hidden files are not synced. |
+| Change only permissions or timestamps | Nothing. The daemon checks the content and finds no change. |
+
+### Limits
+
+- **Box:** folder renames are not supported yet. The move fails, the folder keeps its old name on Box, and nothing is deleted. The next start syncs the folder as described for changes made while the daemon is stopped. File renames use a different call and are not affected.
+- **`download_only` pairs:** local renames are not sent to the remote, as with every other local change.
+- **`remote_wins` strategy:** the daemon undoes a local file rename. It deletes the renamed local copy and downloads the file again under its remote name. It does not undo a local folder rename, and the remote folder keeps its old name.
+- **Changes made while the daemon is stopped** are found by the full scan at the next start. A renamed file is moved, as above. A renamed folder is synced as a new folder, and its files are moved into it. The old, empty folder stays on the remote.
+- **No periodic rescan.** Between starts, the daemon relies on these change notifications. A change that the operating system does not report is synced at the next start.
+
 ## Demo Mode
 
 Demo mode runs the full daemon with a mock Drive client instead of connecting to Google's API:

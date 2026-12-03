@@ -58,6 +58,18 @@ class LocalChange:
     dest_path: str | None = None  # For moves
 
 
+def is_excluded(rel: str, ignore_hidden: bool, ignore_patterns: list[str]) -> bool:
+    """Whether a POSIX relative path is outside the sync, by the pair's filters."""
+    if ignore_hidden and any(part.startswith(".") for part in rel.split("/")):
+        return True
+    if ignore_patterns:
+        from cloud_drive_sync.local.scanner import _is_ignored
+
+        if _is_ignored(rel, ignore_patterns):
+            return True
+    return False
+
+
 @dataclass
 class _PendingEvent:
     change: LocalChange
@@ -74,20 +86,29 @@ class _EventHandler(FileSystemEventHandler):
         self._queue = queue
         self._ignore_hidden = ignore_hidden
         self._ignore_patterns = ignore_patterns or []
+        self._recent_folder_moves: list[tuple[str, str, float]] = []
+
+    # How long a folder move suppresses the per-child move events watchdog
+    # synthesizes for it. They are queued right after the folder's own event.
+    _SUBTREE_MOVE_WINDOW = 5.0
 
     def _rel(self, path: str) -> str:
+        # POSIX separators on every platform: the database keys and the scanner
+        # use as_posix(), so a native "dir\\file" on Windows never matched one.
         try:
-            return str(Path(path).relative_to(self._root))
+            return Path(path).relative_to(self._root).as_posix()
         except ValueError:
-            return path
+            return Path(path).as_posix()
+
+    def _ignored(self, rel: str) -> bool:
+        return is_excluded(rel, self._ignore_hidden, self._ignore_patterns)
 
     def _enqueue(self, change: LocalChange) -> None:
-        if self._ignore_hidden and any(part.startswith(".") for part in Path(change.path).parts):
+        if self._ignored(change.path):
             return
-        if self._ignore_patterns:
-            from cloud_drive_sync.local.scanner import _is_ignored
-            if _is_ignored(change.path, self._ignore_patterns):
-                return
+        self._put(change)
+
+    def _put(self, change: LocalChange) -> None:
         self._loop.call_soon_threadsafe(self._queue.put_nowait, change)
 
     def on_created(self, event: FileCreatedEvent | DirCreatedEvent) -> None:
@@ -114,15 +135,41 @@ class _EventHandler(FileSystemEventHandler):
             LocalChange(ChangeType.DELETED, self._rel(event.src_path), event.is_directory)
         )
 
+    def _inside_a_moved_folder(self, src: str, dest: str) -> bool:
+        """True when this move is one watchdog synthesized for a folder already moved.
+
+        The engine moves a folder with one remote call and rewrites the stored
+        paths beneath it, so the per-child events would only duplicate that.
+        """
+        now = time.monotonic()
+        self._recent_folder_moves = [
+            m for m in self._recent_folder_moves if now - m[2] < self._SUBTREE_MOVE_WINDOW
+        ]
+        for old, new, _ in self._recent_folder_moves:
+            if src.startswith(old + "/") and dest == new + src[len(old):]:
+                return True
+        return False
+
     def on_moved(self, event: FileMovedEvent | DirMovedEvent) -> None:
-        self._enqueue(
-            LocalChange(
-                ChangeType.MOVED,
-                self._rel(event.src_path),
-                event.is_directory,
-                self._rel(event.dest_path),
-            )
-        )
+        src, dest = self._rel(event.src_path), self._rel(event.dest_path)
+        if self._inside_a_moved_folder(src, dest):
+            return
+        src_ignored, dest_ignored = self._ignored(src), self._ignored(dest)
+
+        if event.is_directory and not src_ignored and not dest_ignored:
+            self._recent_folder_moves.append((src, dest, time.monotonic()))
+            self._put(LocalChange(ChangeType.MOVED, src, True, dest))
+            return
+
+        # A file move, or a folder moved across the ignore boundary, is two
+        # independent facts: the old path is gone and the new one exists. Each
+        # side is filtered on its own. Filtering the pair on its source dropped
+        # the common atomic save, where an editor writes a hidden temp file and
+        # renames it over the real one, so the edit never synced.
+        if not src_ignored:
+            self._put(LocalChange(ChangeType.DELETED, src, event.is_directory))
+        if not dest_ignored:
+            self._put(LocalChange(ChangeType.CREATED, dest, event.is_directory))
 
 
 class DirectoryWatcher:
@@ -137,6 +184,10 @@ class DirectoryWatcher:
         self._raw_queue: asyncio.Queue[LocalChange] = asyncio.Queue()
         self._output_queue: asyncio.Queue[LocalChange] = asyncio.Queue()
         self._debounce_task: asyncio.Task | None = None
+
+    def is_excluded(self, rel: str) -> bool:
+        """Whether this watcher's filters exclude a POSIX relative path."""
+        return is_excluded(rel, self._ignore_hidden, self._ignore_patterns)
 
     @property
     def changes(self) -> asyncio.Queue[LocalChange]:
@@ -176,7 +227,13 @@ class DirectoryWatcher:
             # Drain everything available right now
             try:
                 change = await asyncio.wait_for(self._raw_queue.get(), timeout=0.2)
-                key = change.path
+                # A folder move keeps its own slot: a later event at its old
+                # path must not overwrite it, or the move is lost.
+                key = (
+                    f"{change.path}\0{change.dest_path}"
+                    if change.change_type == ChangeType.MOVED
+                    else change.path
+                )
                 pending[key] = _PendingEvent(change)
             except TimeoutError:
                 pass

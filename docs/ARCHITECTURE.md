@@ -171,7 +171,7 @@ Each sync pair has an `ignore_hidden` setting (default: `true`) that controls wh
 | Component | Filtering Point |
 |---|---|
 | **Scanner** (`local/scanner.py`) | `scan_directory()` skips paths where any component starts with `.` |
-| **Watcher** (`local/watcher.py`) | `_EventHandler._enqueue()` drops filesystem events for hidden paths |
+| **Watcher** (`local/watcher.py`) | `_EventHandler._ignored()` drops events for hidden paths. A move is checked on each side separately: a hidden temp file renamed over a visible file (an atomic save) reaches the engine as a change to the visible file |
 | **Planner** (`sync/planner.py`) | `plan_initial_sync()` skips hidden paths during initial diff |
 
 The setting is toggled per-pair via the `set_ignore_hidden` IPC method, which persists to `config.toml`. The UI exposes this as a "Hide dotfiles" checkbox in Settings.
