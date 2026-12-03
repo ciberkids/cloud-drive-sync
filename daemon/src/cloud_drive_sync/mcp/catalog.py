@@ -221,14 +221,16 @@ WRITE_TOOLS: tuple[McpTool, ...] = (
         "pause_sync",
         "pause_sync",
         "Pause syncing for all pairs. In-flight transfers finish; nothing new starts "
-        "until resume_sync. Local file changes are still detected and queued.",
+        "until resume_sync. Local file changes are still detected and kept for "
+        "resume_sync.",
         writes=True,
     ),
     McpTool(
         "resume_sync",
         "resume_sync",
-        "Resume syncing after pause_sync. Anything that changed while paused is "
-        "picked up on the next pass; call force_sync to start it immediately.",
+        "Resume syncing after pause_sync. Remote changes made while paused are "
+        "fetched first, then the local changes kept during the pause are synced. "
+        "A file changed on both sides is resolved by the pair's conflict strategy.",
         writes=True,
     ),
     McpTool(

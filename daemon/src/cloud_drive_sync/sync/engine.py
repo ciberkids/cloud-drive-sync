@@ -143,6 +143,21 @@ class _ExactPresence:
         return False
 
 
+def _remote_mtime(remote_info: dict | None) -> float:
+    """The remote modification time as a timestamp, or 0 when it is unknown.
+
+    newest_wins compares it with the local mtime. It used to be passed as 0
+    always, so the local copy won every time.
+    """
+    value = (remote_info or {}).get("modifiedTime")
+    if not value:
+        return 0.0
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
 @dataclass
 class PairStatus:
     """Runtime status for a single sync pair."""
@@ -157,6 +172,27 @@ class PairStatus:
     watcher: DirectoryWatcher | None = None
     executor: SyncExecutor | None = None
     poller: ChangePoller | None = None
+    # Local changes seen while paused, replayed on resume. Keyed like the
+    # watcher's debounce, so a path changed many times is replayed once.
+    deferred: dict[str, LocalChange] = field(default_factory=dict)
+    change_token: str | None = None
+    remote_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Set by a resume until the remote side has caught up. Local changes stay
+    # deferred meanwhile, so none is replayed over a remote edit it predates.
+    catching_up: bool = False
+    continuous_started: bool = False
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def defer(self, change: LocalChange) -> None:
+        key = (
+            f"{change.path}\0{change.dest_path}"
+            if change.change_type == ChangeType.MOVED
+            else change.path
+        )
+        self.deferred.pop(key, None)  # re-insert at the end: replay in order
+        self.deferred[key] = change
 
 
 class SyncEngine:
@@ -185,6 +221,7 @@ class SyncEngine:
         self._pairs: dict[str, PairStatus] = {}
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
+        self._background: set[asyncio.Task] = set()
         # One bus, many consumers. `_notify_callback` stays as the name the rest of
         # this class (and the executors it hands the reference to) already uses, but it
         # now points at the bus's emit -- stable for the process lifetime, and it
@@ -447,60 +484,8 @@ class SyncEngine:
 
             # Handle conflicts using per-pair strategy (falls back to global).
             # After mode filtering, CONFLICT actions only remain in two_way mode.
-            effective_strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
-            pair_resolver = ConflictResolver(effective_strategy)
-            # Forward any pending user resolutions from the global resolver
-            pair_resolver._pending_resolutions = self._conflict_resolver._pending_resolutions
-            resolved_actions: list[SyncAction] = []
-            # keep_both renames the local file inside resolve(), before the
-            # executor downloads the remote version to the freed name. Hold
-            # each such path until this pass has executed (released below).
-            held: list[str] = []
+            resolved_actions, held = await self._resolve_conflicts(ps, actions)
             try:
-                for action in actions:
-                    if action.action == ActionType.CONFLICT:
-                        if ps.executor:
-                            ps.executor.hold(action.path)
-                            held.append(action.path)
-                        result = await pair_resolver.resolve(
-                            path=action.path,
-                            local_path=local_root / action.path,
-                            local_mtime=action.local_info.mtime if action.local_info else 0,
-                            remote_mtime=0,
-                            conflict=ConflictRecord(
-                                path=action.path,
-                                pair_id=pair_id,
-                                local_md5=action.local_info.md5 if action.local_info else "",
-                                remote_md5=action.remote_info.get("md5Checksum", "")
-                                if action.remote_info
-                                else "",
-                            ),
-                            notify_callback=self._notify_callback,
-                        )
-                        if result:
-                            # The resolver knows the path and the decision, not the
-                            # remote file. Without these a keep_both DOWNLOAD failed
-                            # with "No remote ID" right after the local copy had been
-                            # renamed away, leaving the original name empty.
-                            result.remote_info = result.remote_info or action.remote_info
-                            result.stored_entry = result.stored_entry or action.stored_entry
-                            result.local_info = result.local_info or action.local_info
-                            resolved_actions.append(result)
-                            # Log the auto-resolution so it appears in the Activity tab (#41).
-                            # ask_user strategy leaves result=None (pending) — those are
-                            # logged by _mark_conflict in the executor instead.
-                            if effective_strategy != "ask_user":
-                                kept = "local" if result.action == ActionType.UPLOAD else "remote"
-                                await self._db.add_log_entry(SyncLogEntry(
-                                    action="conflict",
-                                    path=action.path,
-                                    pair_id=pair_id,
-                                    status="success",
-                                    detail=f"Auto-resolved ({effective_strategy}): kept {kept} copy",
-                                ))
-                    else:
-                        resolved_actions.append(action)
-
                 # For upload_only pairs, reconcile remote orphans: files that exist on
                 # remote but no longer locally.  plan_initial_sync with stored_entries may
                 # already have generated DELETE_REMOTE for some of these; the reconcile
@@ -649,7 +634,15 @@ class SyncEngine:
             ))
 
     async def _start_continuous(self, ps: PairStatus) -> None:
-        """Start the watcher and poller loops for continuous sync."""
+        """Start the watcher and poller loops for continuous sync, once per pair.
+
+        ``_initial_sync`` ends here, and ``force_sync`` re-runs ``_initial_sync``.
+        Without the guard every manual sync started another observer, another
+        local loop and another remote poller (#67).
+        """
+        if ps.continuous_started:
+            return
+        ps.continuous_started = True
         if ps.watcher:
             await ps.watcher.start()
 
@@ -721,24 +714,37 @@ class SyncEngine:
 
         while not self._stop_event.is_set():
             # Wait for the first change
+            first_change: LocalChange | None
             try:
-                first_change: LocalChange = await asyncio.wait_for(
-                    ps.watcher.changes.get(), timeout=1.0
-                )
+                first_change = await asyncio.wait_for(ps.watcher.changes.get(), timeout=1.0)
             except TimeoutError:
+                first_change = None
+
+            if ps.paused or ps.catching_up:
+                # Kept, not dropped: a pause is not a promise to forget. Dropping
+                # them lost the edit for good, and on resume the remote version
+                # was downloaded over it (#66). Replayed once the pair resumes,
+                # which happens only after the remote side has caught up.
+                if first_change is not None:
+                    ps.defer(first_change)
                 continue
 
-            if ps.paused:
+            if first_change is None and not ps.deferred:
                 continue
 
-            # Collect additional pending changes (batch window)
-            changes = [first_change]
-            await asyncio.sleep(0.2)  # let more changes accumulate
-            while True:
-                try:
-                    changes.append(ps.watcher.changes.get_nowait())
-                except asyncio.QueueEmpty:
-                    break
+            changes: list[LocalChange] = []
+            if first_change is not None:
+                # Collect additional pending changes (batch window)
+                changes.append(first_change)
+                await asyncio.sleep(0.2)  # let more changes accumulate
+                while True:
+                    try:
+                        changes.append(ps.watcher.changes.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
+            if ps.deferred:
+                changes = [*ps.deferred.values(), *changes]
+                ps.deferred.clear()
 
             started = time.monotonic()
             try:
@@ -1001,7 +1007,7 @@ class SyncEngine:
         if not verdict.blocked:
             return True
 
-        ps.paused = True
+        ps.pause()
         for breach in verdict.breaches:
             log.error(
                 "Delete fail-safe blocked %s: %s. Sync is paused for this pair until "
@@ -1090,19 +1096,35 @@ class SyncEngine:
         if not ct:
             return
 
-        token = ct.token
+        ps.change_token = ct.token
         interval = self._config.sync.poll_interval
-        poller = ps.poller or self._poller
 
         while not self._stop_event.is_set():
             if ps.paused:
                 await asyncio.sleep(1)
                 continue
 
+            await self._poll_remote_once(ps)
+
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
+            except TimeoutError:
+                pass
+
+    async def _poll_remote_once(self, ps: PairStatus) -> None:
+        """One remote pass: poll, plan, execute. Serialised per pair.
+
+        Shared by the poll loop and the catch-up a resume runs before it lets the
+        local changes deferred during a pause through.
+        """
+        if ps.change_token is None:
+            return
+        poller = ps.poller or self._poller
+        async with ps.remote_lock:
             started = time.monotonic()
             try:
-                changes, new_token = await poller.poll_changes(token)
-                token = new_token
+                changes, new_token = await poller.poll_changes(ps.change_token)
+                ps.change_token = new_token
                 await self._db.upsert_change_token(
                     ChangeToken(pair_id=ps.pair_id, token=new_token)
                 )
@@ -1114,11 +1136,6 @@ class SyncEngine:
             except Exception as exc:
                 log.exception("Error polling remote changes for %s", ps.pair_id)
                 await self._report_failure(ps, "Remote poll", exc)
-
-            try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=interval)
-            except TimeoutError:
-                pass
 
     async def _process_remote_changes(
         self, ps: PairStatus, changes: list[RemoteChange]
@@ -1196,9 +1213,12 @@ class SyncEngine:
                         "name": rc.file_name,
                         "md5Checksum": rc.md5,
                         "mimeType": rc.mime_type,
+                        "modifiedTime": rc.modified_time,
                     },
                 }
             )
+
+        await self._note_unsynced_local_edits(ps, change_dicts, stored_entries)
 
         actions = plan_continuous_sync(change_dicts, stored_entries)
         actions = apply_sync_rules(actions, ps.pair.sync_rules)
@@ -1208,9 +1228,124 @@ class SyncEngine:
         if ps.executor:
             if not await self._may_execute(ps, actions):
                 return None
-            failed = await ps.executor.execute_all(actions)
+            actions, held = await self._resolve_conflicts(ps, actions, defer_ask_user=True)
+            try:
+                failed = await ps.executor.execute_all(actions)
+            finally:
+                for p in held:
+                    ps.executor.release(p)
             return summarise_actions(actions, failed)
         return None
+
+    async def _note_unsynced_local_edits(
+        self, ps: PairStatus, change_dicts: list[dict], stored_entries: dict[str, SyncEntry]
+    ) -> None:
+        """Record the local hash where it differs from the stored base (#66).
+
+        The continuous planner otherwise decides a remote change from stored hashes
+        alone, so a local edit the engine never saw (made while paused, in a batch
+        the delete fail-safe refused, or lost by the watcher) looked unchanged, and
+        the remote version was downloaded over it, or the file deleted. Only paths
+        the planner would act on are hashed.
+        """
+        local_root = Path(ps.pair.local_path)
+        present = _ExactPresence(local_root)
+        for cd in change_dicts:
+            stored = stored_entries.get(cd["path"])
+            if stored is None or stored.local_md5 is None:
+                continue  # untracked, or a folder
+            if not cd["deleted"] and (not cd["md5"] or cd["md5"] == stored.remote_md5):
+                continue  # the planner makes this a no-op anyway
+            if ps.executor and ps.executor.is_held(cd["path"]):
+                continue
+            if not present(cd["path"]):
+                continue
+            file_path = local_root / cd["path"]
+            if not file_path.is_file():
+                continue
+            try:
+                md5 = await md5_hash(file_path)
+                st = file_path.stat()
+            except OSError:
+                continue
+            if md5 != stored.local_md5:
+                cd["local_md5"] = md5
+                cd["local_mtime"] = st.st_mtime
+                cd["local_size"] = st.st_size
+
+    async def _resolve_conflicts(
+        self, ps: PairStatus, actions: list[SyncAction], *, defer_ask_user: bool = False
+    ) -> tuple[list[SyncAction], list[str]]:
+        """Turn each CONFLICT into the pair's strategy decision.
+
+        Returns the resolved actions and the paths held for the caller to release
+        once they have executed: keep_both copies the local file aside inside
+        ``resolve()``, before the executor downloads the remote version over the
+        original name, and the watcher must not read that as a user change.
+
+        With ``defer_ask_user``, an ask_user conflict is passed through for the
+        executor to mark, as the continuous path always did.
+        """
+        strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
+        if strategy == "ask_user" and defer_ask_user:
+            return actions, []
+        local_root = Path(ps.pair.local_path)
+        resolver = ConflictResolver(strategy)
+        # Forward any pending user resolutions from the global resolver
+        resolver._pending_resolutions = self._conflict_resolver._pending_resolutions
+        resolved: list[SyncAction] = []
+        held: list[str] = []
+        try:
+            for action in actions:
+                if action.action != ActionType.CONFLICT:
+                    resolved.append(action)
+                    continue
+                if ps.executor:
+                    ps.executor.hold(action.path)
+                    held.append(action.path)
+                result = await resolver.resolve(
+                    path=action.path,
+                    local_path=local_root / action.path,
+                    local_mtime=action.local_info.mtime if action.local_info else 0,
+                    remote_mtime=_remote_mtime(action.remote_info),
+                    conflict=ConflictRecord(
+                        path=action.path,
+                        pair_id=ps.pair_id,
+                        local_md5=action.local_info.md5 if action.local_info else "",
+                        remote_md5=action.remote_info.get("md5Checksum", "")
+                        if action.remote_info
+                        else "",
+                    ),
+                    notify_callback=self._notify_callback,
+                )
+                if not result:
+                    continue
+                # The resolver knows the path and the decision, not the remote
+                # file. Without these a keep_both DOWNLOAD failed with "No remote
+                # ID" right after the local copy had been renamed away, leaving
+                # the original name empty.
+                result.remote_info = result.remote_info or action.remote_info
+                result.stored_entry = result.stored_entry or action.stored_entry
+                result.local_info = result.local_info or action.local_info
+                resolved.append(result)
+                # Log the auto-resolution so it appears in the Activity tab (#41).
+                # ask_user strategy leaves result=None (pending) — those are
+                # logged by _mark_conflict in the executor instead.
+                if strategy != "ask_user":
+                    kept = "local" if result.action == ActionType.UPLOAD else "remote"
+                    await self._db.add_log_entry(SyncLogEntry(
+                        action="conflict",
+                        path=action.path,
+                        pair_id=ps.pair_id,
+                        status="success",
+                        detail=f"Auto-resolved ({strategy}): kept {kept} copy",
+                    ))
+        except BaseException:
+            for p in held:
+                if ps.executor:
+                    ps.executor.release(p)
+            raise
+        return resolved, held
 
     # ── Public control methods ──────────────────────────────────────
 
@@ -1251,7 +1386,7 @@ class SyncEngine:
 
         cancelled = 0
         for ps in scope:
-            ps.paused = True
+            ps.pause()
             if ps.executor:
                 cancelled += ps.executor.stop()
             if ps.watcher:
@@ -1303,10 +1438,10 @@ class SyncEngine:
                 continue  # still held by a wider stop
             if ps.executor:
                 ps.executor.resume()
-            ps.paused = False
             if ps.watcher:
                 with contextlib.suppress(Exception):
                     await ps.watcher.start()
+            self._resume(ps)
             resumed += 1
 
         try:
@@ -1337,7 +1472,7 @@ class SyncEngine:
         """
         for ps in self._pairs.values():
             if self.is_stopped(ps):
-                ps.paused = True
+                ps.pause()
                 if ps.executor:
                     ps.executor.stop()
                 log.warning(
@@ -1361,7 +1496,7 @@ class SyncEngine:
         ps = self._pairs.get(pair_id)
         if not ps:
             return False
-        ps.paused = True
+        ps.pause()
         log.info("Paused %s", pair_id)
         return True
 
@@ -1369,22 +1504,53 @@ class SyncEngine:
         ps = self._pairs.get(pair_id)
         if not ps:
             return False
-        ps.paused = False
+        self._resume(ps)
         log.info("Resumed %s", pair_id)
         return True
 
     async def pause_all(self) -> int:
         """Pause every registered pair, returning how many. Mirrors force_sync_all."""
         for ps in self._pairs.values():
-            ps.paused = True
+            ps.pause()
         log.info("Paused all %d pair(s)", len(self._pairs))
         return len(self._pairs)
 
     async def resume_all(self) -> int:
         for ps in self._pairs.values():
-            ps.paused = False
+            self._resume(ps)
         log.info("Resumed all %d pair(s)", len(self._pairs))
         return len(self._pairs)
+
+    def _resume(self, ps: PairStatus) -> None:
+        """Unpause ``ps``; deferred local changes wait for the remote catch-up.
+
+        The order is the fix for #66. The local changes deferred during the pause
+        are planned against stored hashes only, so replaying one before the
+        remote catch-up would upload it over a remote edit made meanwhile. The
+        remote pass goes first and sees the local edit on disk, which makes the
+        file a conflict instead of a download. Then the deferred changes replay
+        against the updated state.
+
+        A pause that comes during the catch-up, a user's or the delete fail-safe's
+        on the catch-up's own batch, sets ``paused`` again and is kept.
+        """
+        if not ps.paused:
+            return
+        if self.is_stopped(ps):
+            # An emergency stop holds the pair; emergency_resume lifts it.
+            log.info("%s stays halted: activity is stopped", ps.pair_id)
+            return
+        ps.catching_up = True
+        ps.paused = False
+        task = asyncio.create_task(self._catch_up(ps))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _catch_up(self, ps: PairStatus) -> None:
+        try:
+            await self._poll_remote_once(ps)
+        finally:
+            ps.catching_up = False
 
     async def force_sync(self, pair_id: str) -> bool:
         ps = self._pairs.get(pair_id)

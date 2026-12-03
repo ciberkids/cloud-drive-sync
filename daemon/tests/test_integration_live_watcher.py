@@ -363,3 +363,161 @@ def test_a_folder_that_is_gone_means_its_files_are_absent(tmp_path: Path):
     from cloud_drive_sync.sync.engine import _ExactPresence
 
     assert _ExactPresence(tmp_path)("gone/b.txt") is False
+
+
+# ── Pause and resume (#66) ──────────────────────────────────────────
+
+
+def _conflict_copies(local: Path, stem: str) -> dict[str, str | None]:
+    return {p.name: _read(p) for p in local.iterdir() if p.name.startswith(f"{stem}_conflict_")}
+
+
+async def _remote_changes(live: Live):
+    """What the remote poll would hand the engine right now."""
+    engine = live.engine
+    assert engine is not None
+    poller = engine._pairs["pair_0"].poller or engine._poller
+    changes, _ = await poller.poll_changes("probe")
+    return changes
+
+
+async def test_a_remote_edit_never_overwrites_a_local_edit_the_engine_missed(running: Live):
+    """The remote path must look at the disk, not only at the stored hashes.
+
+    Deterministic: the pair is paused so neither loop runs, and the remote changes
+    are handed to the engine directly. The local edit was never seen as an event,
+    which is what a pause, a refused batch or a lost watcher event all leave behind.
+    """
+    engine = running.engine
+    assert engine is not None
+    ps = engine._pairs["pair_0"]
+    await engine.pause_pair("pair_0")
+
+    (running.local / "seed.txt").write_text("local edit")
+    (running.remote / "seed.txt").write_text("remote edit")
+    changes = await _remote_changes(running)
+    assert changes, "the mock did not report the remote edit"
+
+    await engine._process_remote_changes(ps, changes)
+
+    copies = _conflict_copies(running.local, "seed")
+    assert "local edit" in copies.values() or _read(running.local / "seed.txt") == "local edit", (
+        "the remote version was downloaded over a local edit and no copy of it was kept"
+    )
+
+
+async def test_a_remote_deletion_never_removes_a_local_edit_the_engine_missed(running: Live):
+    engine = running.engine
+    assert engine is not None
+    ps = engine._pairs["pair_0"]
+    await engine.pause_pair("pair_0")
+
+    (running.local / "seed.txt").write_text("local edit")
+    (running.remote / "seed.txt").unlink()
+    changes = await _remote_changes(running)
+    assert any(c.removed for c in changes), "the mock did not report the remote deletion"
+
+    await engine._process_remote_changes(ps, changes)
+
+    assert _read(running.local / "seed.txt") == "local edit", "a remote deletion removed an unsynced local edit"
+    assert _read(running.remote / "seed.txt") == "local edit", "the local edit was not uploaded again"
+
+
+async def test_an_edit_made_while_paused_is_uploaded_on_resume(running: Live):
+    """The MCP pause_sync tool promises changes are queued while paused."""
+    engine = running.engine
+    assert engine is not None
+    await engine.pause_pair("pair_0")
+    (running.local / "seed.txt").write_text("edited while paused")
+    (running.local / "made-while-paused.txt").write_text("new")
+    await asyncio.sleep(QUIET)
+    assert _read(running.remote / "seed.txt") == "seed", "a paused pair uploaded"
+
+    await engine.resume_pair("pair_0")
+    await _until(lambda: _read(running.remote / "seed.txt") == "edited while paused",
+                 "the edit made while paused was never uploaded")
+    await _until(lambda: _read(running.remote / "made-while-paused.txt") == "new",
+                 "the file created while paused was never uploaded")
+
+
+async def test_both_sides_edited_while_paused_keeps_both_on_resume(running: Live):
+    """The reported loss: the remote version used to be downloaded over the edit.
+
+    This also pins the order on resume. If the local edit were replayed before the
+    remote catch-up, it would be uploaded over the remote edit instead, and the
+    remote version would be the one lost.
+    """
+    engine = running.engine
+    assert engine is not None
+    await engine.pause_pair("pair_0")
+    (running.local / "seed.txt").write_text("local edit")
+    await asyncio.sleep(1.0)
+    (running.remote / "seed.txt").write_text("remote edit")
+
+    await engine.resume_pair("pair_0")
+
+    def both_kept() -> bool:
+        versions = {_read(running.local / "seed.txt"), *_conflict_copies(running.local, "seed").values()}
+        return {"local edit", "remote edit"} <= versions
+
+    await _until(both_kept, "one of the two edits was lost on resume")
+    await asyncio.sleep(QUIET)
+    assert _read(running.remote / "seed.txt") == "remote edit", "the remote edit was overwritten"
+
+
+async def test_a_pause_during_the_resume_catch_up_is_kept(running: Live):
+    engine = running.engine
+    assert engine is not None
+    await engine.pause_pair("pair_0")
+    await engine.resume_pair("pair_0")
+    await engine.pause_pair("pair_0")
+    await asyncio.sleep(QUIET)
+    assert engine._pairs["pair_0"].paused, "the resume catch-up undid a later pause"
+
+
+async def test_force_sync_does_not_start_a_second_set_of_loops(running: Live):
+    """#67: every manual sync used to add a watcher and two more loops."""
+    engine = running.engine
+    assert engine is not None
+    before = len(engine._tasks)
+    await engine.force_sync("pair_0")
+    await asyncio.sleep(QUIET)
+    assert len(engine._tasks) == before
+
+
+async def test_deferred_edits_wait_for_a_slow_remote_catch_up(running: Live):
+    """The order on resume, with a catch-up slow enough for the race to happen.
+
+    With the mock the catch-up poll returns in milliseconds, before the local loop
+    next wakes, so the test above would pass even with no ordering at all. Here the
+    first poll after resume takes seconds. If the local edit were replayed during
+    it, it would be uploaded over the remote edit.
+    """
+    engine = running.engine
+    assert engine is not None
+    poller = engine._pairs["pair_0"].poller or engine._poller
+    real_poll = poller.poll_changes
+    slowed = {"done": False}
+
+    async def slow_first_poll(token):
+        if not slowed["done"]:
+            slowed["done"] = True
+            await asyncio.sleep(QUIET)
+        return await real_poll(token)
+
+    await engine.pause_pair("pair_0")
+    (running.local / "seed.txt").write_text("local edit")
+    await asyncio.sleep(1.0)
+    (running.remote / "seed.txt").write_text("remote edit")
+    await asyncio.sleep(1.5)  # let any in-flight poll of the paused loop finish
+    poller.poll_changes = slow_first_poll  # type: ignore[method-assign]
+
+    await engine.resume_pair("pair_0")
+
+    def both_kept() -> bool:
+        versions = {_read(running.local / "seed.txt"), *_conflict_copies(running.local, "seed").values()}
+        return {"local edit", "remote edit"} <= versions
+
+    await _until(both_kept, "one of the two edits was lost on resume")
+    assert slowed["done"], "the catch-up never polled"
+    assert running.uploads == [], "the deferred local edit was uploaded before the remote caught up"

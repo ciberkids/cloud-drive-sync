@@ -150,12 +150,35 @@ The daemon watches each sync folder. It syncs these local changes as they happen
 | Rename a file to a hidden name (`.name`) | Removes it from the remote, because hidden files are not synced. |
 | Change only permissions or timestamps | Nothing. The daemon checks the content and finds no change. |
 
+### While a pair is paused
+
+A paused pair does not sync. The daemon still records the local changes that you make.
+
+When you resume the pair:
+
+1. The daemon gets the remote changes made during the pause.
+2. Then it syncs the local changes that it recorded.
+
+This order prevents a local change from overwriting a remote change, or the reverse. If a file changed on both sides, it is a conflict. The pair's conflict strategy decides the result. With the default, `keep_both`, the local version is kept as a conflict copy and the remote version gets the original name.
+
+### When a remote change finds an unsynced local edit
+
+Before the daemon applies a remote change to a file, it compares the local file with the last synced version. If the local file changed and the daemon has not synced that change yet:
+
+| On the remote | The daemon does this |
+|---|---|
+| The file was edited | Treats the file as a conflict. The conflict strategy decides. The daemon does not download the remote version over your edit. |
+| The file was deleted | Uploads your local version again as a new remote file. It does not delete your edit. |
+
+With `remote_wins` or a `download_only` pair, the remote version is used, because you selected the remote as the source of truth.
+
 ### Limits
 
 - **Box:** folder renames are not supported yet. The move fails, the folder keeps its old name on Box, and nothing is deleted. The next start syncs the folder as described for changes made while the daemon is stopped. File renames use a different call and are not affected.
 - **`download_only` pairs:** local renames are not sent to the remote, as with every other local change.
 - **`remote_wins` strategy:** the daemon undoes a local file rename. It deletes the renamed local copy and downloads the file again under its remote name. It does not undo a local folder rename, and the remote folder keeps its old name.
 - **Changes made while the daemon is stopped** are found by the full scan at the next start. A renamed file is moved, as above. A renamed folder is synced as a new folder, and its files are moved into it. The old, empty folder stays on the remote.
+- **Emergency stop** (`stop-activity`) stops the watcher. Local changes made during the stop are synced at the next start. A remote change to such a file is a conflict, as described above. It does not overwrite the local edit.
 - **No periodic rescan.** Between starts, the daemon relies on these change notifications. A change that the operating system does not report is synced at the next start.
 - **A folder renamed twice within about a second** (A to B, then B to C) is synced as a new folder C. Its files are uploaded again, and the old folder A stays on the remote.
 - **A file the daemon is writing** (a download, or a conflict copy made by `keep_both`) is ignored by the watcher during the write and for 5 seconds after it. If you edit the file in that time, the edit is synced at the next start.

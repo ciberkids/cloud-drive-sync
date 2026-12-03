@@ -357,6 +357,24 @@ def filter_actions_by_mode(
     return result
 
 
+def _local_edit_unsynced(change: dict[str, Any], stored: SyncEntry | None) -> bool:
+    """Whether a remote change's path holds a local edit the stored base lacks.
+
+    ``local_md5`` is set by the engine only when it hashed the file on disk and
+    the hash differed from ``stored.local_md5``.
+    """
+    local_md5 = change.get("local_md5")
+    return stored is not None and local_md5 is not None and local_md5 != stored.local_md5
+
+
+def _current_local_info(change: dict[str, Any]) -> LocalFileInfo:
+    return LocalFileInfo(
+        md5=change["local_md5"],
+        mtime=change.get("local_mtime", 0),
+        size=change.get("local_size", 0),
+    )
+
+
 def plan_continuous_sync(
     changes: list[dict[str, Any]],
     stored_entries: dict[str, SyncEntry],
@@ -406,7 +424,19 @@ def plan_continuous_sync(
                         )
                     )
             else:  # remote deletion
-                if stored:
+                if _local_edit_unsynced(change, stored):
+                    # The remote copy is gone, but the local one holds changes it
+                    # never received. Deleting it would lose them (#66), so the
+                    # local version goes back up as a new remote file.
+                    actions.append(
+                        SyncAction(
+                            ActionType.UPLOAD,
+                            path,
+                            local_info=_current_local_info(change),
+                            reason="remote deleted, but the local copy has unsynced changes",
+                        )
+                    )
+                elif stored:
                     actions.append(
                         SyncAction(
                             ActionType.DELETE_LOCAL,
@@ -498,9 +528,27 @@ def plan_continuous_sync(
                     )
                 )
             elif new_md5 and new_md5 != stored.remote_md5:
-                if stored.local_md5 != stored.remote_md5:
+                if _local_edit_unsynced(change, stored):
+                    # Both sides changed; the local edit was never synced (#66).
                     actions.append(
-                        SyncAction(ActionType.CONFLICT, path, stored_entry=stored, reason="both sides changed")
+                        SyncAction(
+                            ActionType.CONFLICT,
+                            path,
+                            local_info=_current_local_info(change),
+                            remote_info=change.get("remote_info"),
+                            stored_entry=stored,
+                            reason="both sides changed (local edit not yet synced)",
+                        )
+                    )
+                elif stored.local_md5 != stored.remote_md5:
+                    actions.append(
+                        SyncAction(
+                            ActionType.CONFLICT,
+                            path,
+                            remote_info=change.get("remote_info"),
+                            stored_entry=stored,
+                            reason="both sides changed",
+                        )
                     )
                 else:
                     actions.append(

@@ -381,7 +381,7 @@ cloud-drive-sync sync pair_0
 
 ### `pause`
 
-Pause syncing. The daemon stays running but stops processing changes.
+Pause syncing. The daemon stays running, but it does not sync. It records the local changes that you make while the pair is paused.
 
 ```bash
 # Pause every pair
@@ -395,7 +395,7 @@ Both id forms work — `0` as shown by `pair list`, and the internal `pair_0`. A
 
 ### `resume`
 
-Resume syncing after a pause.
+Resume syncing after a pause. The daemon first gets the remote changes made during the pause. Then it syncs the local changes that it recorded. A file that changed on both sides is a conflict, and the pair's conflict strategy decides the result. See [While a pair is paused](Daemon#while-a-pair-is-paused).
 
 ```bash
 # Resume every pair

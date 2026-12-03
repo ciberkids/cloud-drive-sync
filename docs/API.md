@@ -327,7 +327,7 @@ Trigger an immediate full sync for a specific pair.
 
 ### `pause_sync`
 
-Pause syncing for a specific pair. Changes are still detected but not processed.
+Pause syncing for a specific pair. The daemon records local changes while the pair is paused, but does not sync them.
 
 **Params**:
 
@@ -364,7 +364,7 @@ Pause syncing for a specific pair. Changes are still detected but not processed.
 
 ### `resume_sync`
 
-Resume syncing for a paused pair.
+Resume syncing for a paused pair. The daemon first gets the remote changes made during the pause, then syncs the recorded local changes. A file that changed on both sides is a conflict, and the pair's conflict strategy decides the result.
 
 **Params**:
 
