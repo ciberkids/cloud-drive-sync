@@ -295,10 +295,14 @@ async def test_delete_local_folder_cleans_child_entries(executor: SyncExecutor, 
     (folder / "a.txt").write_text("aaa")
     (folder / "b.txt").write_text("bbb")
 
-    # Insert entries for the folder and its children
-    for path in ["docs", "docs/a.txt", "docs/b.txt"]:
+    # Insert entries for the folder and its children. The files carry the hash of
+    # what is on disk: only a synced copy is deleted (#66).
+    import hashlib
+
+    md5s = {"docs": None, "docs/a.txt": hashlib.md5(b"aaa").hexdigest(), "docs/b.txt": hashlib.md5(b"bbb").hexdigest()}
+    for path, md5 in md5s.items():
         await db.upsert_sync_entry(SyncEntry(
-            path=path, pair_id="pair_0",
+            path=path, pair_id="pair_0", local_md5=md5,
             state=FileState.SYNCED, remote_id=f"rid_{path}",
         ))
 

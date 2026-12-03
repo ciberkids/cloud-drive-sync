@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import enum
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from cloud_drive_sync.db.models import SyncEntry
+from cloud_drive_sync.db.models import FileState, SyncEntry
 from cloud_drive_sync.local.scanner import LocalFileInfo
 from cloud_drive_sync.util.logging import get_logger
 
@@ -92,6 +92,9 @@ class SyncAction:
     dest_path: str | None = None
     # SyncEntry records no file/folder distinction, so a folder MOVE says so here.
     is_directory: bool = False
+    # Set by the executor on a folder DELETE_LOCAL: the files it did not delete
+    # because they were not a synced copy, for the engine to upload again.
+    kept: list[str] = field(default_factory=list)
 
 
 def detect_moves(actions: list[SyncAction]) -> list[SyncAction]:
@@ -381,8 +384,13 @@ def plan_continuous_sync(
     *,
     native_doc_mimes: frozenset[str] | None = None,
     folder_mime: str | None = None,
+    hold_conflicts: bool = False,
 ) -> list[SyncAction]:
     """Plan actions for incremental sync based on detected changes.
+
+    With ``hold_conflicts`` (an ask_user pair), an entry marked CONFLICT is left
+    alone until a person decides, instead of being planned against a stored base
+    that no longer describes either side.
 
     Uses three-way diff: compare local state, remote state, and the stored
     base state to determine whether to upload, download, or flag a conflict.
@@ -411,6 +419,18 @@ def plan_continuous_sync(
             if ri:
                 mime = ri.get("mimeType", "")
         is_dir = _is_folder(mime, fm) or change.get("is_directory", False)
+
+        if (
+            hold_conflicts
+            and stored is not None
+            and stored.state == FileState.CONFLICT
+            and not _local_edit_unsynced(change, stored)
+        ):
+            # Marked for a person to decide (ask_user). The stored base still says
+            # both sides match, so a later change on either side would otherwise
+            # be planned as a plain upload or download over the other side's edit.
+            actions.append(SyncAction(ActionType.NOOP, path, stored_entry=stored, reason="conflict pending"))
+            continue
 
         if change.get("deleted"):
             if source == "local":

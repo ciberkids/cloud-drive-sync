@@ -169,8 +169,11 @@ Before the daemon applies a remote change to a file, it compares the local file 
 |---|---|
 | The file was edited | Treats the file as a conflict. The conflict strategy decides. The daemon does not download the remote version over your edit. |
 | The file was deleted | Uploads your local version again as a new remote file. It does not delete your edit. |
+| The folder that holds the file was deleted | Deletes the local files in the folder that match their synced version. Keeps the other files, and the folders that hold them, and uploads them again. This includes files that were never uploaded. |
 
-With `remote_wins` or a `download_only` pair, the remote version is used, because you selected the remote as the source of truth.
+With `remote_wins`, the remote decides. An edited file gets the remote version, and a file deleted on the remote is deleted locally too.
+
+In a `download_only` pair, an edited file gets the remote version. A file whose remote copy was deleted stays on the local side. It is not uploaded, because the pair never uploads.
 
 ### Limits
 

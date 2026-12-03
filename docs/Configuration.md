@@ -183,7 +183,7 @@ Global sync behavior. All settings here can be overridden per pair where noted.
 
 | Value | Behavior |
 |---|---|
-| `"keep_both"` | Rename the conflicting version (e.g. `file (conflict 2024-01-15).txt`) and keep both. Default. |
+| `"keep_both"` | Keep both. The local version is copied to `name_conflict_YYYYMMDD_HHMMSS.ext`, and the remote version gets the original name. Conflict copies are not synced. Default. |
 | `"newest_wins"` | Keep whichever version has the most recent modification time; discard the other. |
 | `"ask_user"` | Pause the conflict for manual resolution. Visible in the UI under Conflicts and via `cloud-drive-sync conflicts`. |
 | `"local_wins"` | Always keep the local copy; discard the remote change. |

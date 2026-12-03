@@ -507,6 +507,14 @@ async def test_delete_local_removes_directory(executor: SyncExecutor, db: Databa
         path="to_delete", pair_id="pair_0",
         state=FileState.SYNCED, remote_id="rfid_del",
     ))
+    # A synced copy of the file. One with no entry, or a different hash, is kept
+    # rather than deleted (#66), see test_integration_live_watcher.
+    import hashlib
+
+    await db.upsert_sync_entry(SyncEntry(
+        path="to_delete/file.txt", pair_id="pair_0", local_md5=hashlib.md5(b"content").hexdigest(),
+        state=FileState.SYNCED, remote_id="rfid_file",
+    ))
 
     stored = await db.get_sync_entry("to_delete", "pair_0")
     action = SyncAction(

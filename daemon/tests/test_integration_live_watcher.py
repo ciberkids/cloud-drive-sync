@@ -521,3 +521,114 @@ async def test_deferred_edits_wait_for_a_slow_remote_catch_up(running: Live):
     await _until(both_kept, "one of the two edits was lost on resume")
     assert slowed["done"], "the catch-up never polled"
     assert running.uploads == [], "the deferred local edit was uploaded before the remote caught up"
+
+
+async def test_ask_user_through_pause_and_resume_overwrites_neither_side(running: Live):
+    """ask_user leaves the conflict for a person, so both sides must stay as they are.
+
+    The executor only marks the entry. The replayed local edit then meets a stored
+    base that still says both sides match, so the local planner must not take it
+    as a plain local edit and upload it over the remote one.
+    """
+    engine = running.engine
+    assert engine is not None
+    engine._pairs["pair_0"].pair.conflict_strategy = "ask_user"
+    await engine.pause_pair("pair_0")
+    (running.local / "seed.txt").write_text("local edit")
+    await asyncio.sleep(1.0)
+    (running.remote / "seed.txt").write_text("remote edit")
+
+    await engine.resume_pair("pair_0")
+    await asyncio.sleep(QUIET + 2)
+
+    assert _read(running.local / "seed.txt") == "local edit", "the local edit was overwritten"
+    assert _read(running.remote / "seed.txt") == "remote edit", "the remote edit was overwritten"
+
+
+async def test_a_remote_folder_deletion_keeps_unsynced_files_inside_it(running: Live):
+    """Deleting a folder locally used to be one rmtree, whatever it held.
+
+    An edit not yet synced, or a file never uploaded at all, went with it. The
+    files that match their synced version are still deleted; the others stay and
+    are uploaded again.
+    """
+    from cloud_drive_sync.drive.changes import RemoteChange
+
+    engine = running.engine
+    assert engine is not None
+    ps = engine._pairs["pair_0"]
+    folder_id = (await running.stored())["folder"]
+    assert folder_id
+
+    await engine.pause_pair("pair_0")
+    (running.local / "folder" / "inner.txt").write_text("edited, not synced")
+    (running.local / "folder" / "brand-new.txt").write_text("never uploaded")
+
+    await engine._process_remote_changes(ps, [RemoteChange(file_id=folder_id, removed=True)])
+
+    assert _read(running.local / "folder" / "inner.txt") == "edited, not synced"
+    assert _read(running.local / "folder" / "brand-new.txt") == "never uploaded"
+    assert not (running.local / "folder" / "sub" / "deep.txt").exists(), (
+        "an unchanged synced file under the deleted folder was kept"
+    )
+
+    await engine.resume_pair("pair_0")
+    await _until(lambda: _read(running.remote / "brand-new.txt") == "never uploaded",
+                 "the never-uploaded file was not uploaded after the folder deletion")
+    await _until(lambda: _read(running.remote / "inner.txt") == "edited, not synced",
+                 "the unsynced edit was not uploaded after the folder deletion")
+
+
+async def test_a_failed_catch_up_poll_keeps_the_local_changes_deferred(running: Live):
+    """A network blip at resume must not count as having caught up with the remote."""
+    engine = running.engine
+    assert engine is not None
+    ps = engine._pairs["pair_0"]
+    poller = ps.poller or engine._poller
+    real_poll = poller.poll_changes
+    failures = {"left": 2}
+
+    async def flaky_poll(token):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise ConnectionError("offline")
+        return await real_poll(token)
+
+    await engine.pause_pair("pair_0")
+    (running.local / "seed.txt").write_text("local edit")
+    await asyncio.sleep(1.5)
+    (running.remote / "seed.txt").write_text("remote edit")
+    await asyncio.sleep(1.5)
+    poller.poll_changes = flaky_poll  # type: ignore[method-assign]
+
+    await engine.resume_pair("pair_0")
+    await asyncio.sleep(1.0)
+    assert ps.catching_up, "a failed catch-up poll released the deferred local changes"
+
+    def both_kept() -> bool:
+        versions = {_read(running.local / "seed.txt"), *_conflict_copies(running.local, "seed").values()}
+        return {"local edit", "remote edit"} <= versions
+
+    await _until(both_kept, "one of the two edits was lost after the catch-up recovered", deadline=30)
+    assert _read(running.remote / "seed.txt") == "remote edit"
+
+
+async def test_an_edit_during_an_emergency_stop_survives_a_remote_edit(running: Live):
+    """The watcher is stopped during an emergency stop, so the edit is never an event.
+
+    The remote catch-up after resume must still find it on disk.
+    """
+    engine = running.engine
+    assert engine is not None
+    await engine.emergency_stop()
+    (running.local / "seed.txt").write_text("local edit")
+    await asyncio.sleep(1.0)
+    (running.remote / "seed.txt").write_text("remote edit")
+
+    await engine.emergency_resume()
+
+    def both_kept() -> bool:
+        versions = {_read(running.local / "seed.txt"), *_conflict_copies(running.local, "seed").values()}
+        return {"local edit", "remote edit"} <= versions
+
+    await _until(both_kept, "the edit made during the emergency stop was lost")

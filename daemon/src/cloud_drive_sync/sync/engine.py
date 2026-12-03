@@ -295,12 +295,14 @@ class SyncEngine:
             if ps.watcher:
                 await ps.watcher.stop()
 
-        for task in self._tasks:
+        pending = [*self._tasks, *self._background]
+        for task in pending:
             task.cancel()
 
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         self._tasks.clear()
+        self._background.clear()
         log.info("Sync engine stopped")
 
     async def _start_pair(self, pair: SyncPair, pair_id: str) -> None:
@@ -805,9 +807,11 @@ class SyncEngine:
                     seen[cd["path"]] = cd
                 all_change_dicts = list(seen.values())
 
-                actions = plan_continuous_sync(all_change_dicts, stored_entries)
-                actions = apply_sync_rules(actions, ps.pair.sync_rules)
                 effective_strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
+                actions = plan_continuous_sync(
+                    all_change_dicts, stored_entries, hold_conflicts=effective_strategy == "ask_user"
+                )
+                actions = apply_sync_rules(actions, ps.pair.sync_rules)
                 actions = apply_strategy_overrides(actions, effective_strategy)
                 actions = filter_actions_by_mode(actions, ps.pair.sync_mode)
                 if ps.executor:
@@ -1111,14 +1115,15 @@ class SyncEngine:
             except TimeoutError:
                 pass
 
-    async def _poll_remote_once(self, ps: PairStatus) -> None:
+    async def _poll_remote_once(self, ps: PairStatus) -> bool:
         """One remote pass: poll, plan, execute. Serialised per pair.
 
         Shared by the poll loop and the catch-up a resume runs before it lets the
-        local changes deferred during a pause through.
+        local changes deferred during a pause through. Returns whether the pass
+        completed; a failure has been logged and reported.
         """
         if ps.change_token is None:
-            return
+            return True  # nothing to catch up with: the loops have not started
         poller = ps.poller or self._poller
         async with ps.remote_lock:
             started = time.monotonic()
@@ -1136,6 +1141,8 @@ class SyncEngine:
             except Exception as exc:
                 log.exception("Error polling remote changes for %s", ps.pair_id)
                 await self._report_failure(ps, "Remote poll", exc)
+                return False
+        return True
 
     async def _process_remote_changes(
         self, ps: PairStatus, changes: list[RemoteChange]
@@ -1220,9 +1227,11 @@ class SyncEngine:
 
         await self._note_unsynced_local_edits(ps, change_dicts, stored_entries)
 
-        actions = plan_continuous_sync(change_dicts, stored_entries)
-        actions = apply_sync_rules(actions, ps.pair.sync_rules)
         effective_strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
+        actions = plan_continuous_sync(
+            change_dicts, stored_entries, hold_conflicts=effective_strategy == "ask_user"
+        )
+        actions = apply_sync_rules(actions, ps.pair.sync_rules)
         actions = apply_strategy_overrides(actions, effective_strategy)
         actions = filter_actions_by_mode(actions, ps.pair.sync_mode)
         if ps.executor:
@@ -1234,8 +1243,22 @@ class SyncEngine:
             finally:
                 for p in held:
                     ps.executor.release(p)
+            self._requeue_kept(ps, actions)
             return summarise_actions(actions, failed)
         return None
+
+    def _requeue_kept(self, ps: PairStatus, actions: list[SyncAction]) -> None:
+        """Feed back the files a folder deletion kept, so they are uploaded again.
+
+        They are queued like watcher events: a paused pair keeps them for resume.
+        Their stored entries went with the folder, so each one plans as new.
+        """
+        if ps.watcher is None:
+            return  # no live loop; the next start's full scan uploads them
+        for action in actions:
+            for rel in action.kept:
+                if not ps.watcher.is_excluded(rel):
+                    ps.watcher.changes.put_nowait(LocalChange(ChangeType.CREATED, rel))
 
     async def _note_unsynced_local_edits(
         self, ps: PairStatus, change_dicts: list[dict], stored_entries: dict[str, SyncEntry]
@@ -1547,8 +1570,21 @@ class SyncEngine:
         task.add_done_callback(self._background.discard)
 
     async def _catch_up(self, ps: PairStatus) -> None:
+        """Poll until one remote pass succeeds, then release the deferred changes.
+
+        A failed poll (the network is down at resume) is retried rather than
+        taken as caught up: replaying the local changes without knowing the
+        remote state is the overwrite this ordering prevents. Meanwhile local
+        changes keep being deferred, which costs nothing while offline.
+        """
+        retry = min(5.0, float(self._config.sync.poll_interval))
         try:
-            await self._poll_remote_once(ps)
+            while not self._stop_event.is_set():
+                if ps.paused:
+                    return  # paused again; the next resume catches up
+                if await self._poll_remote_once(ps):
+                    return
+                await asyncio.sleep(retry)
         finally:
             ps.catching_up = False
 

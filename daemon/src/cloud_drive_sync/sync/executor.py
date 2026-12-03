@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from cloud_drive_sync.db.database import Database
 from cloud_drive_sync.db.models import FileState, PartialTransfer, SyncEntry, SyncLogEntry
 from cloud_drive_sync.drive.operations import FileOperations, _format_size, _format_speed
+from cloud_drive_sync.local.hasher import md5_hash
 from cloud_drive_sync.sync.planner import ActionType, SyncAction
 from cloud_drive_sync.util.logging import get_logger
 
@@ -569,6 +571,9 @@ class SyncExecutor:
         )
 
         if action.is_directory:
+            # The cached ids are keyed by path; both names now point elsewhere.
+            self._forget_folders(action.path)
+            self._forget_folders(action.dest_path)
             # One remote call moved the folder with everything in it, and the
             # children kept their remote ids: only their stored paths change.
             moved = await self._db.move_sync_subtree(
@@ -614,15 +619,57 @@ class SyncExecutor:
         local_path = self._sanitize_path(action.path)
         if local_path.exists():
             if local_path.is_dir():
-                import shutil
-
-                shutil.rmtree(local_path)
+                action.kept = await self._delete_synced_tree(action.path, local_path)
             else:
                 local_path.unlink()
             log.debug("Deleted local %s", action.path)
         await self._db.delete_sync_entry(action.path, self._pair_id)
         # Also clean up any child entries if this was a directory
         await self._db.delete_sync_entries_by_prefix(action.path, self._pair_id)
+        self._forget_folders(action.path)
+
+    async def _delete_synced_tree(self, rel: str, root: Path) -> list[str]:
+        """Delete a folder the remote deleted, but only the copies it had.
+
+        This was one rmtree. An edit not yet synced, or a file never uploaded at
+        all, went with it (#66). A file is deleted only when its content matches
+        the stored synced version. Everything else stays, together with the
+        folders that hold it, and is returned for the engine to upload again.
+        """
+        prefix = rel.rstrip("/") + "/"
+        stored = {
+            e.path: e
+            for e in await self._db.get_all_entries(self._pair_id)
+            if e.path.startswith(prefix)
+        }
+        kept: list[str] = []
+        for dirpath, _dirnames, filenames in os.walk(root, topdown=False):
+            for name in filenames:
+                full = Path(dirpath) / name
+                rel_file = full.relative_to(self._local_root).as_posix()
+                entry = stored.get(rel_file)
+                try:
+                    synced = bool(entry and entry.local_md5) and await md5_hash(full) == entry.local_md5
+                except OSError:
+                    synced = False
+                if synced:
+                    full.unlink()
+                else:
+                    kept.append(rel_file)
+            with contextlib.suppress(OSError):
+                Path(dirpath).rmdir()  # only succeeds once it is empty
+        if kept:
+            log.warning(
+                "Remote deleted %s; kept %d local file(s) in it that were not synced: %s",
+                rel, len(kept), ", ".join(kept[:5]),
+            )
+        return kept
+
+    def _forget_folders(self, rel: str) -> None:
+        """Drop cached remote folder ids at or under ``rel``."""
+        prefix = rel.rstrip("/") + "/"
+        for key in [k for k in self._folder_cache if k == rel or k.startswith(prefix)]:
+            del self._folder_cache[key]
 
     async def _do_delete_remote(self, action: SyncAction) -> None:
         remote_id = action.stored_entry.remote_id if action.stored_entry else None

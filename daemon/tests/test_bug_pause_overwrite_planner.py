@@ -161,3 +161,13 @@ async def test_ask_user_in_the_live_path_is_left_for_the_executor_to_mark(engine
     resolved, _ = await eng._resolve_conflicts(ps, actions, defer_ask_user=True)
 
     assert [a.action for a in resolved] == [ActionType.CONFLICT]
+
+
+def test_download_only_takes_the_remote_edit():
+    actions = filter_actions_by_mode(plan_continuous_sync([_remote_edit("local-new")], _stored()), "download_only")
+    assert [a.action for a in actions] == [ActionType.DOWNLOAD]
+
+
+def test_remote_wins_deletes_locally_what_the_remote_deleted():
+    actions = apply_strategy_overrides(plan_continuous_sync([_remote_deletion("local-new")], _stored()), "remote_wins")
+    assert [a.action for a in actions] == [ActionType.DELETE_LOCAL]
