@@ -17,6 +17,7 @@ from watchdog.events import (
     FileDeletedEvent,
     FileModifiedEvent,
     FileMovedEvent,
+    FileSystemEvent,
     FileSystemEventHandler,
 )
 from watchdog.observers import Observer
@@ -98,6 +99,15 @@ class _EventHandler(FileSystemEventHandler):
         if event.is_directory:
             return
         self._enqueue(LocalChange(ChangeType.MODIFIED, self._rel(event.src_path)))
+
+    def on_attrib(self, event: FileSystemEvent) -> None:
+        # watchdog 7 moved metadata-only changes (chmod, touch) out of
+        # on_modified(). Up to 6 they were modifications, so keep them that way:
+        # on Windows the split is a timestamp heuristic that can file a real write
+        # here, and a dropped event is never rescanned. A modification whose
+        # content did not change costs one hash in the engine and plans nothing.
+        # watchdog < 7 never calls this method.
+        self.on_modified(event)
 
     def on_deleted(self, event: FileDeletedEvent | DirDeletedEvent) -> None:
         self._enqueue(

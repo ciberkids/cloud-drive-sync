@@ -138,3 +138,43 @@ class TestLocalChange:
     def test_directory_change(self):
         change = LocalChange(ChangeType.CREATED, "new_dir", is_directory=True)
         assert change.is_directory is True
+
+
+@pytest.mark.asyncio
+async def test_a_metadata_only_change_is_reported_as_modified(tmp_path: Path):
+    """watchdog 7 split metadata changes into ``on_attrib()``; it must still surface.
+
+    Up to watchdog 6 a chmod or touch reached ``on_modified()``. From 7 it reaches
+    ``on_attrib()`` only, and on Windows the split is a timestamp heuristic, so a
+    handler without ``on_attrib`` can drop a real write that the heuristic files as
+    metadata. Nothing rescans the tree afterwards, so a dropped event stays missed.
+    """
+    import os
+    import stat
+
+    f = tmp_path / "perms.txt"
+    f.write_text("unchanged content")
+
+    watcher = DirectoryWatcher(tmp_path, debounce_delay=0.1)
+    await watcher.start()
+
+    try:
+        await asyncio.sleep(0.3)
+        # Read-only is the one permission bit Windows honours, so this is a
+        # metadata change on every platform.
+        os.chmod(f, stat.S_IREAD)
+
+        modified: list[LocalChange] = []
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not modified and asyncio.get_running_loop().time() < deadline:
+            try:
+                change = await asyncio.wait_for(watcher.changes.get(), timeout=0.2)
+            except TimeoutError:
+                continue
+            if change.change_type == ChangeType.MODIFIED and change.path == "perms.txt":
+                modified.append(change)
+
+        assert modified, "a metadata-only change produced no MODIFIED event"
+    finally:
+        os.chmod(f, stat.S_IREAD | stat.S_IWRITE)
+        await watcher.stop()
