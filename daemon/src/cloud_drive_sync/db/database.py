@@ -479,12 +479,72 @@ CREATE TABLE IF NOT EXISTS partial_transfers (
         await self.db.commit()
 
     async def delete_sync_entries_by_prefix(self, path_prefix: str, pair_id: str) -> int:
-        """Delete all entries whose path starts with path_prefix/"""
+        """Delete all entries whose path starts with path_prefix/
+
+        Compared as a literal prefix. ``LIKE`` treats ``_`` and ``%`` as
+        wildcards, so deleting folder ``a_b`` also dropped the entries of an
+        unrelated ``axb/``, whose files were then re-uploaded as new.
+        """
+        prefix = path_prefix + "/"
         cursor = await self.db.execute(
-            "DELETE FROM sync_state WHERE path LIKE ? AND pair_id = ?",
-            (path_prefix + "/%", pair_id),
+            "DELETE FROM sync_state WHERE pair_id = ? AND substr(path, 1, ?) = ?",
+            (pair_id, len(prefix), prefix),
         )
         await self.db.commit()
+        return cursor.rowcount
+
+    async def move_sync_subtree(
+        self,
+        old_path: str,
+        new_path: str,
+        pair_id: str,
+        *,
+        old_remote_id: str | None = None,
+        new_remote_id: str | None = None,
+    ) -> int:
+        """Rename a tracked folder and every entry beneath it, in one transaction.
+
+        Used after a folder was moved on the remote with one call. On providers
+        with opaque ids (Drive, OneDrive, Box) the children keep their remote ids
+        and only their stored paths change. On providers whose id *is* the path
+        (Dropbox, Nextcloud) a child's id starts with the folder's, so given the
+        folder's old and new remote id those children are re-pointed too: left
+        stale, the next edit inside would write to the old location.
+
+        Raises ``ValueError`` when an entry already exists at or under
+        ``new_path``; the caller checks first, because the remote move cannot be
+        undone here.
+        """
+        old_prefix, new_prefix = old_path + "/", new_path + "/"
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM sync_state WHERE pair_id = ? "
+            "AND (path = ? OR substr(path, 1, ?) = ?)",
+            (pair_id, new_path, len(new_prefix), new_prefix),
+        )
+        (clashes,) = await cursor.fetchone()
+        if clashes:
+            raise ValueError(f"{clashes} entries already tracked at or under {new_path}")
+        try:
+            where = "pair_id = ? AND (path = ? OR substr(path, 1, ?) = ?)"
+            where_args = (pair_id, old_path, len(old_prefix), old_prefix)
+            if old_remote_id and new_remote_id and old_remote_id != new_remote_id:
+                old_id_prefix = old_remote_id + "/"
+                await self.db.execute(
+                    "UPDATE sync_state SET remote_id = CASE "
+                    "WHEN path = ? THEN ? "
+                    "WHEN substr(remote_id, 1, ?) = ? THEN ? || substr(remote_id, ?) "
+                    f"ELSE remote_id END WHERE {where}",
+                    (old_path, new_remote_id, len(old_id_prefix), old_id_prefix,
+                     new_remote_id, len(old_remote_id) + 1, *where_args),
+                )
+            cursor = await self.db.execute(
+                f"UPDATE sync_state SET path = ? || substr(path, ?) WHERE {where}",
+                (new_path, len(old_path) + 1, *where_args),
+            )
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
         return cursor.rowcount
 
     async def get_entries_by_state(self, state: FileState, pair_id: str) -> list[SyncEntry]:
