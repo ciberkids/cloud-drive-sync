@@ -191,6 +191,9 @@ To start to sync:
 
 1. Open the app.
 2. Go to **Account** and sign in to your cloud provider (Google Drive, Dropbox, OneDrive, Nextcloud, or Box).
+
+   > **NOTE:** Packages up to v2.7.0 support Google Drive only ([#78](https://github.com/ciberkids/cloud-drive-sync/issues/78)). To use another provider, install v2.7.1 or later, or use the [Docker](Docker) image. To see what your installation supports, type `cloud-drive-sync-daemon self-check`.
+
 3. Go to **Settings**. In **Sync Folders**, click **+ Add folder** to add a sync pair (a local folder ↔ a remote folder).
 4. Sync starts automatically. To monitor progress, open the **Status** page.
 

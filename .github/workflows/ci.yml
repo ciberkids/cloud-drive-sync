@@ -60,6 +60,42 @@ jobs:
           name: windows-test-output
           path: daemon/test-output.txt
 
+  # The packaged daemon is a PyInstaller build. It lost every provider but Google
+  # Drive for several releases (#78) with all other checks green, because only
+  # the release built it. Same build and smoke test as release.yml.
+  daemon-frozen:
+    name: Daemon – Frozen Binary (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            ext: ""
+          - os: windows-latest
+            ext: ".exe"
+          - os: macos-latest
+            ext: ""
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyInstaller and dependencies
+        run: |
+          pip install pyinstaller
+          pip install "./daemon[all-providers,mcp]"
+
+      - name: Build daemon binary
+        working-directory: daemon
+        run: pyinstaller --noconfirm cloud-drive-sync-daemon.spec
+
+      - name: Smoke-test the binary
+        run: python daemon/scripts/smoke_frozen.py "daemon/dist/cloud-drive-sync-daemon${{ matrix.ext }}"
+        shell: bash
+
   ui-typecheck:
     name: UI – Type Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

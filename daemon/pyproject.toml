@@ -24,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dropbox = ["dropbox>=12.0.0"]
-onedrive = ["msgraph-sdk>=1.0.0", "azure-identity>=1.15.0"]
+onedrive = ["azure-identity>=1.15.0", "httpx>=0.25.0"]
 nextcloud = ["nc-py-api>=0.17.0", "httpx>=0.25.0"]
 box = ["box-sdk-gen>=1.0.0"]
 # Bounded to one major on purpose. mcp 2.0.0 replaced the decorator handler API

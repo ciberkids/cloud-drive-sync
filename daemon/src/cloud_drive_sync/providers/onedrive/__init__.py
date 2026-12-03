@@ -9,8 +9,11 @@ from cloud_drive_sync.providers.registry import register
 # Check if required packages are installed
 _available = False
 try:
+    # What the provider uses: azure.identity signs in, httpx calls Microsoft
+    # Graph. msgraph-sdk was checked here but never used, and it is large enough
+    # that a frozen build would carry it for nothing.
     import azure.identity  # noqa: F401
-    import msgraph  # noqa: F401
+    import httpx  # noqa: F401
     _available = True
 except ImportError:
     pass

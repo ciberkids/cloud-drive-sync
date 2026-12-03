@@ -507,6 +507,32 @@ def sync_now(pair_id: str | None):
         sys.exit(1)
 
 
+@cli.command("self-check")
+@click.option(
+    "--require-all",
+    is_flag=True,
+    help="Exit with status 1 if any provider or the MCP server is unavailable.",
+)
+def self_check(require_all: bool) -> None:
+    """Show which providers and optional features this build can use.
+
+    Runs offline and does not need the daemon. Each provider's SDK is exercised,
+    not only imported, so a packaged build that lacks a file or module fails here
+    instead of when you sign in.
+    """
+    from cloud_drive_sync import selfcheck
+
+    results = selfcheck.run()
+    width = max(len(r.feature.label) for r in results)
+    click.echo(f"cloud-drive-sync-daemon {_get_version()}")
+    for r in results:
+        state = "ok" if r.ok else "missing"
+        line = f"  {r.feature.label:<{width}}  {state}"
+        click.echo(line + (f"  ({r.detail})" if r.detail else ""))
+    if require_all and not all(r.ok for r in results):
+        sys.exit(1)
+
+
 @cli.command("gen-token")
 def gen_token():
     """Print a strong random token for --http-token or --mcp-token."""

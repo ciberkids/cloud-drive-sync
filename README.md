@@ -130,12 +130,12 @@ Authentication in headless mode works without a local browser — the daemon pri
 > The status is deliberately unchanged by the upload tests added in v2.4.0: those cover the chunking and offset arithmetic against fake SDKs, which is not the same as having run a sync against a real Dropbox, OneDrive, or Box account.
 > If you use Dropbox, OneDrive, or Box — please try it and [open an issue](https://github.com/ciberkids/cloud-drive-sync/issues) if anything breaks. Your reports directly improve coverage for everyone.
 
-**Pre-built packages (DEB, RPM, AppImage, Flatpak, DMG, MSI) and the Docker image include all providers out of the box** — no extra steps needed. If you install from PyPI, providers other than Google Drive require optional dependencies:
+**The Docker image, and the pre-built packages (DEB, RPM, AppImage, Flatpak, DMG, MSI) from v2.7.1, include all providers and the MCP server.** Packages up to v2.7.0 included Google Drive only ([#78](https://github.com/ciberkids/cloud-drive-sync/issues/78)); use the Docker image or upgrade. To see what a build includes, run `cloud-drive-sync-daemon self-check`. If you install from PyPI, providers other than Google Drive require optional dependencies:
 
 ```bash
 pip install cloud-drive-sync[nextcloud]      # includes nc-py-api
 pip install cloud-drive-sync[dropbox]        # includes dropbox SDK
-pip install cloud-drive-sync[onedrive]       # includes msgraph-sdk + azure-identity
+pip install cloud-drive-sync[onedrive]       # includes azure-identity + httpx
 pip install cloud-drive-sync[box]            # includes box-sdk-gen
 pip install cloud-drive-sync[all-providers]  # everything at once
 ```

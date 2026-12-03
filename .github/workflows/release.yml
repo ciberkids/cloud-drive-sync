@@ -48,14 +48,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      # With every extra (#78): without them the binary could sync with Google
+      # Drive only, and had no MCP server. CI builds and smoke-tests the same way.
       - name: Install PyInstaller and dependencies
         run: |
           pip install pyinstaller
-          pip install ./daemon
+          pip install "./daemon[all-providers,mcp]"
 
       - name: Build daemon binary
         working-directory: daemon
-        run: pyinstaller --onefile --name cloud-drive-sync-daemon --hidden-import=cloud_drive_sync --hidden-import=google.auth.transport.requests --hidden-import=google.auth.transport._http_client --collect-all=googleapiclient src/cloud_drive_sync/__main__.py
+        run: pyinstaller --noconfirm cloud-drive-sync-daemon.spec
+
+      # Before the upload, so a broken binary stops the release, and the Docker
+      # push that waits on this job, before anything is published.
+      - name: Smoke-test the binary
+        run: python daemon/scripts/smoke_frozen.py "daemon/dist/cloud-drive-sync-daemon${{ matrix.ext }}" --expect-version "$VERSION"
+        shell: bash
 
       - name: Upload daemon artifact
         uses: actions/upload-artifact@v4

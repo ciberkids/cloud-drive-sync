@@ -13,15 +13,9 @@ RUN pip install --no-cache-dir pyinstaller
 WORKDIR /build
 COPY daemon/ .
 
-RUN pip install --no-cache-dir .
-RUN pyinstaller \
-    --onefile \
-    --name cloud-drive-sync-daemon \
-    --hidden-import=cloud_drive_sync \
-    --hidden-import=google.auth.transport.requests \
-    --hidden-import=google.auth.transport._http_client \
-    --collect-all=googleapiclient \
-    src/cloud_drive_sync/__main__.py
+# Same build as CI and the release: every extra (#78) and the shared spec.
+RUN pip install --no-cache-dir ".[all-providers,mcp]"
+RUN pyinstaller --noconfirm cloud-drive-sync-daemon.spec
 
 # Stage 2: Output
 FROM scratch AS output

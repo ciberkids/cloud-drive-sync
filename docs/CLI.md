@@ -41,6 +41,7 @@ Maintenance:
   deletions approve <pair_id>      Let blocked deletions proceed
   deletions reject <pair_id>       Refuse blocked deletions
   repair [pair_id] [--dry-run]     Delete zero-byte remote stubs
+  self-check [--require-all]       Show which providers this build can use
 
 Web UI sign-in:
   user set <name> [--password P]   Create or replace the web UI account
@@ -521,6 +522,31 @@ cloud-drive-sync deletions reject 0
 ```
 
 See [Configuration](Configuration) for the thresholds that decide when a batch is held.
+
+### `self-check`
+
+Show which providers and optional features this build of the daemon can use. The command runs offline, and it does not need the daemon to run.
+
+```bash
+cloud-drive-sync-daemon self-check
+```
+
+```
+cloud-drive-sync-daemon 2.7.1
+  TLS certificates  ok
+  Google Drive      ok
+  Dropbox           ok
+  OneDrive          ok
+  Nextcloud         ok
+  Box               ok
+  MCP server        ok
+```
+
+A line that shows `missing` gives the reason. For a PyPI install, install the extra for that provider (see [Installation](Installation)). Packaged builds up to v2.7.0 include Google Drive only.
+
+The command does more than import each SDK. It builds the objects that the provider builds, without a network call. Thus it also finds the files and modules that a packaged build can lose.
+
+To make a script or a CI job fail when anything is missing, add `--require-all`. The command then exits with status 1.
 
 ### `repair`
 
