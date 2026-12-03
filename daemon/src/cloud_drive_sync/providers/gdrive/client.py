@@ -186,19 +186,26 @@ class GoogleDriveClient(CloudClient):
     ) -> dict[str, Any]:
         # Fetch current parents so we can remove the old one
         current = await self.get_file(file_id)
-        old_parents = ",".join(current.get("parents", []))
+        current_parents = current.get("parents", [])
 
         body: dict[str, Any] = {}
         if new_name:
             body["name"] = new_name
 
+        # A rename in place keeps the parent. Passing it as both addParents and
+        # removeParents leaves the outcome to the order Drive applies them in;
+        # if the removal came last the file would lose its only parent. Every
+        # local rename takes this path, so only touch parents when they change.
+        parents: dict[str, str] = {}
+        if new_parent_id not in current_parents:
+            parents = {"addParents": new_parent_id, "removeParents": ",".join(current_parents)}
+
         request = self._service.files().update(
             fileId=file_id,
-            addParents=new_parent_id,
-            removeParents=old_parents,
             body=body if body else None,
             fields=FIELDS_FILE,
             supportsAllDrives=True,
+            **parents,
         )
         return await self._execute(request)
 
