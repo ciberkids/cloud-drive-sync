@@ -564,6 +564,9 @@ async def test_a_remote_folder_deletion_keeps_unsynced_files_inside_it(running: 
     (running.local / "folder" / "inner.txt").write_text("edited, not synced")
     (running.local / "folder" / "brand-new.txt").write_text("never uploaded")
 
+    # Trashed for real, so the re-upload below cannot reuse the old folder: a file
+    # uploaded into a trashed folder would come back as a remote deletion.
+    await running.client.trash_file(folder_id)
     await engine._process_remote_changes(ps, [RemoteChange(file_id=folder_id, removed=True)])
 
     assert _read(running.local / "folder" / "inner.txt") == "edited, not synced"
@@ -577,6 +580,10 @@ async def test_a_remote_folder_deletion_keeps_unsynced_files_inside_it(running: 
                  "the never-uploaded file was not uploaded after the folder deletion")
     await _until(lambda: _read(running.remote / "inner.txt") == "edited, not synced",
                  "the unsynced edit was not uploaded after the folder deletion")
+    new_parent = {m["name"]: m for m in running.client._files.values() if not m.get("trashed")}["brand-new.txt"]["parents"]
+    assert folder_id not in new_parent, "the kept file was uploaded into the trashed folder"
+    await asyncio.sleep(QUIET)  # several remote polls
+    assert _read(running.local / "folder" / "brand-new.txt") == "never uploaded", "a later poll deleted the kept file"
 
 
 async def test_a_failed_catch_up_poll_keeps_the_local_changes_deferred(running: Live):
