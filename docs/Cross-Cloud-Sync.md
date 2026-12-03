@@ -1,6 +1,6 @@
 # Cross-Cloud Sync
 
-Cloud Drive Sync can relay files **between different cloud providers** without any intermediate server. The trick is simple: point two sync pairs at the same local folder — one in `download_only` mode, one in `upload_only` mode.
+Cloud Drive Sync can copy files **between different cloud providers** without an intermediate server. To do this, point two sync pairs at the same local folder. One pair is in `download_only` mode and the other pair is in `upload_only` mode.
 
 ## How It Works
 
@@ -8,13 +8,17 @@ Cloud Drive Sync can relay files **between different cloud providers** without a
 Source Cloud  ──download_only──▶  ~/cloud-bridge  ──upload_only──▶  Destination Cloud
 ```
 
-The local folder acts as a bridge. The daemon continuously:
+The local folder is a bridge between the two pairs. The daemon continuously does these steps:
 
-1. Downloads new/changed files from the source provider into `~/cloud-bridge`
-2. Detects those changes via the filesystem watcher
-3. Uploads them to the destination provider
+1. The download pair downloads new and changed files from the source provider into `~/cloud-bridge`.
+2. The filesystem watcher of the upload pair detects these changes.
+3. The upload pair uploads the files to the destination provider.
 
-No file ever leaves your machine unencrypted — the data path is always Source Cloud → your disk → Destination Cloud.
+The data goes only through your machine: Source Cloud → your disk → Destination Cloud. No third-party server is in the path.
+
+> **WARNING:** Deletions also go through the bridge. When you delete a file on the source, the download pair deletes the local copy. The upload pair then deletes the file on the destination. The [delete fail-safe](Daemon#delete-protection) applies to each pair.
+
+> **NOTE:** In the UI, the **Bridges** tab makes the two pairs for you. **Relay** mode makes a `download_only` pair and an `upload_only` pair. **Mirror** mode makes two `two_way` pairs.
 
 ---
 
@@ -24,32 +28,41 @@ This is an actively used production scenario. Files download from Google Drive a
 
 ### CLI setup
 
-```bash
-# 1. Add both accounts
-cloud-drive-sync account add --provider gdrive
-cloud-drive-sync account add --provider nextcloud --server https://your.nextcloud.com
+> **WARNING:** `cloud-drive-sync pair add` has no option for the sync mode. It always makes a `two_way` pair, and the pair starts to sync immediately. A `two_way` pair on the bridge folder sends changes in both directions. Thus do not use `pair add` for a bridge. Add the pairs in `config.toml` while the daemon is stopped, as in the procedure below.
 
-# 2. Create a dedicated bridge folder (must exist before adding pairs)
-mkdir -p ~/cloud-bridge
+To set up the bridge from the command line:
 
-# 3. Download-only pair from Google Drive
-cloud-drive-sync pair add \
-  --local ~/cloud-bridge \
-  --remote root \
-  --account user@gmail.com \
-  --provider gdrive \
-  --mode download_only
+1. Add both accounts. The daemon must be running.
 
-# 4. Upload-only pair to Nextcloud
-cloud-drive-sync pair add \
-  --local ~/cloud-bridge \
-  --remote /Documents/cloud-bridge \
-  --account user@gmail.com \
-  --provider nextcloud \
-  --mode upload_only
-```
+   ```bash
+   cloud-drive-sync account add --provider gdrive
+   cloud-drive-sync account add --provider nextcloud
+   ```
 
-> **Same email on both accounts?** That's fine — accounts are identified by `provider:email`, so `gdrive:user@gmail.com` and `nextcloud:user@gmail.com` are completely separate entries.
+   The Nextcloud account needs a server URL, a username and an app password. See [Provider Setup](Provider-Setup).
+
+2. Show the account identifiers. You need them for `account_id` in the next steps.
+
+   ```bash
+   cloud-drive-sync account list
+   ```
+
+3. Stop the daemon. If the daemon runs while you edit the file, it can write over your changes.
+
+   ```bash
+   cloud-drive-sync stop
+   ```
+
+4. Add the two `[[sync.pairs]]` entries from [Equivalent config.toml](#equivalent-configtoml) to `config.toml`. Use the identifiers from step 2. For the location of the file, see [Configuration](Configuration#file-location).
+5. Start the daemon.
+
+   ```bash
+   cloud-drive-sync start
+   ```
+
+You can also add a pair with its sync mode through the REST API. Send `sync_mode` in the body of `POST /api/pairs`. See [REST API reference](Daemon#rest-api-reference).
+
+> **Same email on both accounts?** That is not a problem. The daemon identifies an account by `provider:email`. Thus `gdrive:user@gmail.com` and `nextcloud:user@gmail.com` are two different accounts.
 
 ### Equivalent config.toml
 
@@ -78,31 +91,30 @@ account_id = "user@gmail.com"
 provider = "nextcloud"
 ```
 
+`account add` writes the `[[accounts]]` entries for you. If the Nextcloud folder (`/Documents/cloud-bridge` here) does not exist, the daemon creates it.
+
 ---
 
 ## Other Combinations
 
 ### Example: Google Drive → Dropbox
 
-```bash
-cloud-drive-sync account add --provider gdrive
-cloud-drive-sync account add --provider dropbox
+Use the procedure in [CLI setup](#cli-setup), with these pairs. For Dropbox, `remote_folder_id = ""` is the root of your Dropbox.
 
-mkdir -p ~/cloud-bridge
+```toml
+[[sync.pairs]]
+local_path = "/home/user/cloud-bridge"
+remote_folder_id = "root"
+sync_mode = "download_only"      # Google Drive → local
+account_id = "user@gmail.com"
+provider = "gdrive"
 
-cloud-drive-sync pair add \
-  --local ~/cloud-bridge \
-  --remote root \
-  --account user@gmail.com \
-  --provider gdrive \
-  --mode download_only
-
-cloud-drive-sync pair add \
-  --local ~/cloud-bridge \
-  --remote "" \
-  --account user@dropbox.com \
-  --provider dropbox \
-  --mode upload_only
+[[sync.pairs]]
+local_path = "/home/user/cloud-bridge"
+remote_folder_id = ""
+sync_mode = "upload_only"        # local → Dropbox
+account_id = "user@dropbox.com"
+provider = "dropbox"
 ```
 
 ### Combinations table
@@ -117,13 +129,13 @@ cloud-drive-sync pair add \
 | Dropbox | Google Drive | 🧪 Untested — please report |
 | Any | Any | 🧪 Follow the pattern above |
 
-If you try a combination and it works (or breaks), please [open an issue](https://github.com/ciberkids/cloud-drive-sync/issues) — your report helps everyone.
+If you try a combination, please [open an issue](https://github.com/ciberkids/cloud-drive-sync/issues) to tell us if it works or not. Your report helps all users.
 
 ---
 
 ## Bidirectional Cross-Cloud
 
-To mirror changes in **both directions** (edits on either side propagate to the other), use `two_way` for both pairs:
+To sync changes in **both directions** (a change on one side goes to the other side), use `two_way` for both pairs:
 
 ```toml
 [[sync.pairs]]
@@ -141,24 +153,26 @@ account_id = "user@gmail.com"
 provider = "nextcloud"
 ```
 
-> **Warning:** If both providers modify the same file at nearly the same time, a sync loop can occur — the daemon detects the conflict and applies the configured conflict strategy (`keep_both`, `newest_wins`, or `ask`). For high-churn folders, `newest_wins` is usually the most predictable choice.
+> **WARNING:** If both providers change the same file at almost the same time, a sync loop can occur. The daemon detects the conflict and applies the conflict strategy of the pair: `keep_both`, `newest_wins`, `ask_user`, `local_wins` or `remote_wins`. For folders with many changes, `newest_wins` is usually the most predictable strategy.
 
 ---
 
 ## Tips
 
-- **Use a dedicated bridge folder.** Do not reuse an existing personal folder — any file already in that folder will be uploaded to the destination provider on first sync.
-- **The bridge folder must exist** before you add sync pairs pointing to it. The daemon will not create it automatically.
-- **Filter file types** you don't want to relay by adding `ignore_patterns` to one or both pairs:
+- **Use a dedicated bridge folder.** Do not use an existing personal folder. On the first sync, the upload pair uploads all files that are already in the folder to the destination provider.
+- **The daemon creates the bridge folder** if it does not exist when a pair starts.
+- **To stop some file types from going to the destination**, add `ignore_patterns` to the upload pair. The patterns apply to the files in the local folder.
 
   ```toml
   [[sync.pairs]]
   local_path = "/home/user/cloud-bridge"
-  ignore_patterns = ["*.gdoc", "*.gsheet", "*.gslide", "*.tmp"]
+  ignore_patterns = ["*.tmp", "*.log"]
   ```
 
-- **Google Docs** are exported as `.docx`/`.xlsx`/`.pptx` locally by default. These exported files will be uploaded to the destination provider. If you only want native Google format on the source side, add those extensions to `ignore_patterns` on the upload pair.
-- **Monitor the activity log** after first setup to confirm files are flowing as expected:
+- **Google Docs** download as `.docx`, `.xlsx` and `.pptx` files by default (`convert_google_docs = true`). The upload pair then uploads these files to the destination provider. To stop this, do one of these:
+  - Add `"*.docx"`, `"*.xlsx"` and `"*.pptx"` to `ignore_patterns` of the upload pair. This also stops the upload of all other files with these extensions.
+  - Set `convert_google_docs = false` in `[sync]`. The daemon then does not download Google Docs. This setting applies to all pairs.
+- **Monitor the activity log** after the first setup. Make sure that the files go through as you expect:
 
   ```bash
   cloud-drive-sync activity --limit 50
