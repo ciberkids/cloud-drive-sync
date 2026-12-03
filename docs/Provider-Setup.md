@@ -1,6 +1,6 @@
 # Provider Setup
 
-Complete OAuth and credentials setup guide for every cloud provider supported by Cloud Drive Sync.
+This page tells you how to connect each cloud provider that Cloud Drive Sync supports. It covers the OAuth flows and the credentials for each provider.
 
 ## Supported Providers
 
@@ -8,15 +8,26 @@ Complete OAuth and credentials setup guide for every cloud provider supported by
 |---|---|---|
 | Google Drive | OAuth 2.0 (browser) | None — credentials embedded |
 | Nextcloud | App password | Generate in Nextcloud settings |
-| Dropbox | OAuth 2.0 PKCE | Create free app in Dropbox console |
-| OneDrive | Azure AD device code | Register app in Azure Portal |
-| Box | OAuth 2.0 | Register app in Box Developer Console |
+| Dropbox | OAuth 2.0 PKCE (code paste) | None — app key embedded. Your own app is optional |
+| OneDrive | Azure AD (browser or device code) | Register app in Azure Portal |
+| Box | OAuth 2.0 (code paste) | Register app in Box Developer Console |
+
+> **NOTE:** Dropbox, OneDrive and Box are marked **Needs testing** in the [README](https://github.com/ciberkids/cloud-drive-sync#supported-providers). Their code is complete, but nobody has run them against a real account yet. Please [open an issue](https://github.com/ciberkids/cloud-drive-sync/issues) if something does not work.
+
+> **NOTE:** The pre-built packages and the Docker image include all providers. If you install from PyPI, the providers other than Google Drive need an optional extra, for example `pip install cloud-drive-sync[nextcloud]`. The extras are `nextcloud`, `dropbox`, `onedrive`, `box` and `all-providers`.
+
+> **NOTE:** The sign-in flow runs in the **daemon** process, not in the `cloud-drive-sync` command. Thus:
+> - The daemon opens the browser on the machine where the daemon runs.
+> - The daemon reads the environment variables on this page (for example `BOX_CLIENT_ID`) from its own environment. Set them before you start the daemon.
+> - For a flow in which you paste a code, the `cloud-drive-sync` command usually shows the sign-in URL and asks for the code. If the daemon runs in the foreground in a terminal, that terminal asks instead.
 
 ---
 
 ## Google Drive
 
-Google Drive works out of the box. OAuth 2.0 credentials are embedded in the application — no developer account or app registration required.
+Google Drive needs no setup. The application contains OAuth 2.0 credentials, so you do not need a developer account or an app registration.
+
+The daemon asks for full access to your Drive (the scope `https://www.googleapis.com/auth/drive`).
 
 ### Desktop (with browser)
 
@@ -24,66 +35,80 @@ Google Drive works out of the box. OAuth 2.0 credentials are embedded in the app
 cloud-drive-sync account add --provider gdrive
 ```
 
-This opens your default browser automatically. Sign in with your Google account and click **Allow**.
+The daemon opens your default browser. Sign in with your Google account and click **Allow**.
+
+You have 120 seconds to complete the sign-in. After that time, the request stops and you must try again.
 
 ### "App not verified" warning
 
-Google shows a security warning for open-source apps that have not gone through Google's formal verification process. This is expected and safe to proceed through:
+Google shows a security warning for open-source apps that have not completed Google's verification process. This is expected. To continue:
 
-1. Click **Advanced** (bottom-left of the warning screen)
-2. Click **Go to Cloud Drive Sync (unsafe)**
-3. Click **Allow**
+1. Click **Advanced** (bottom-left of the warning screen).
+2. Click **Go to Cloud Drive Sync (unsafe)**.
+3. Click **Allow**.
 
-This warning appears because the app is open-source and independently developed, not because it does anything unsafe. The OAuth credentials are visible in the source code for full transparency.
+The warning appears because the app is open-source and independently developed. It does not mean that the app is unsafe. The OAuth credentials are visible in the source code.
 
 ### Headless / Server / Docker
 
-On servers, in Docker containers, or over SSH where no browser is available, use the `--headless` flag:
+Use the `--headless` flag on a server, in a Docker container, or over SSH, where no browser is available.
 
-```bash
-cloud-drive-sync account add --provider gdrive --headless
-```
+To add the account:
 
-What happens:
+1. Type this command:
 
-1. The daemon prints an authorization URL in the terminal
-2. Open that URL in **any browser** — your phone, a laptop, any device
-3. Sign in with your Google account and click **Allow**
-4. Google redirects to a `http://localhost?code=...` URL that will not load — this is normal
-5. Copy the **full URL** from your browser's address bar (the one starting with `http://localhost?code=...`)
-6. Paste it back into the terminal and press Enter
+   ```bash
+   cloud-drive-sync account add --provider gdrive --headless
+   ```
 
-The daemon extracts the authorization code from the URL and completes setup automatically.
+2. The command shows an authorization URL. Open that URL in **any browser**, on any device (a phone or a laptop, for example).
+3. Sign in with your Google account and click **Allow**.
+4. Google sends the browser to a `http://localhost/?code=...` URL. This page does not load. This is normal.
+5. Copy the **full URL** from the address bar of the browser.
+6. Paste the URL at the prompt and press Enter. You can also paste only the value of `code`.
+
+The daemon gets the authorization code from the URL and completes the setup.
 
 ### Via the Web UI (Docker / HTTP mode)
 
-When running with `--http-port` (e.g. `http://localhost:8080`):
+Use this procedure when the daemon runs with `--http-port` (for example `http://localhost:8080`).
 
-1. Open the web UI and go to the **Accounts** tab
-2. Click **Add Account** and select **Google Drive**
-3. Click **Sign in with Google** — a URL is displayed
-4. Open the URL in any browser, sign in, and click **Allow**
-5. Copy the full redirect URL from your browser's address bar
-6. Paste it into the input field in the web UI and click **Complete Setup**
+To add the account:
+
+1. Open the web UI and go to the **Account** tab.
+2. Select **Google Drive** in the provider list.
+3. Click **Add Account**. The UI shows a **Sign in with Google Drive** button.
+4. Click the button, sign in, and click **Allow**.
+5. The browser shows a page that does not load. Copy the full URL from the address bar.
+6. Paste the URL into the field in the web UI and click **Complete Setup**.
+
+Dropbox and Box use the same form. For these providers, paste the authorization code.
 
 ### Custom OAuth credentials (power users)
 
-If you want to use your own Google Cloud project credentials instead of the embedded ones:
+You can use the credentials of your own Google Cloud project instead of the embedded credentials. The daemon uses the first source that it finds, in this order:
+
+1. The file `client_secret.json` in the config directory.
+2. The environment variables `CDS_GOOGLE_CLIENT_ID` and `CDS_GOOGLE_CLIENT_SECRET`.
+3. The embedded credentials.
 
 **Option 1 — credentials file:**
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → Credentials
-2. Create an **OAuth 2.0 Client ID** (Desktop application type)
-3. Download the JSON file
-4. Save it as `~/.config/cloud-drive-sync/client_secret.json`
+1. Go to [Google Cloud Console](https://console.cloud.google.com/) → APIs & Services → Credentials.
+2. Create an **OAuth 2.0 Client ID** (Desktop application type).
+3. Download the JSON file.
+4. Save it as `~/.config/cloud-drive-sync/client_secret.json` (the config directory on Linux).
 
-The daemon automatically detects and uses this file if present.
+The daemon finds and uses this file automatically.
 
 **Option 2 — environment variables:**
+
+Set the variables in the environment of the daemon, then start the daemon. For a systemd service, set them in the unit. For Docker, set them in the container environment.
 
 ```bash
 export CDS_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 export CDS_GOOGLE_CLIENT_SECRET=your-client-secret
+cloud-drive-sync start
 cloud-drive-sync account add --provider gdrive
 ```
 
@@ -91,19 +116,28 @@ cloud-drive-sync account add --provider gdrive
 
 ## Nextcloud (App Password)
 
-Nextcloud uses app passwords — no app registration, no developer account, no OAuth flow. You generate a password in your Nextcloud settings and provide it directly.
+Nextcloud uses app passwords. You do not need an app registration, a developer account or an OAuth flow. You make a password in your Nextcloud settings and give it to Cloud Drive Sync.
 
 ### Generate an app password
 
-1. Log in to your Nextcloud instance
-2. Click your avatar (top-right) → **Settings**
-3. Go to **Security** in the left sidebar
-4. Scroll down to **Devices & sessions**
-5. In the **Create new app password** field, enter a name (e.g. `cloud-drive-sync`)
-6. Click **Create new app password**
-7. Copy the generated password — it is shown only once
+1. Log in to your Nextcloud instance.
+2. Click your avatar (top-right) → **Settings**.
+3. Go to **Security** in the left sidebar.
+4. Scroll down to **Devices & sessions**.
+5. In the **Create new app password** field, type a name (for example `cloud-drive-sync`).
+6. Click **Create new app password**.
+7. Copy the password. Nextcloud shows it only one time.
 
 ### Add the account
+
+To add the account in the desktop UI or the web UI:
+
+1. Go to the **Account** tab.
+2. Select **Nextcloud** in the provider list. The UI shows three fields.
+3. Type the server URL, the username and the app password.
+4. Click **Connect**. No browser window opens.
+
+To add the account from the command line, type:
 
 ```bash
 cloud-drive-sync account add --provider nextcloud
@@ -111,84 +145,98 @@ cloud-drive-sync account add --provider nextcloud
 
 The CLI prompts for:
 
-1. **Server URL** — your Nextcloud server address, e.g. `https://cloud.example.com`
+1. **Server URL** — your Nextcloud server address, for example `https://cloud.example.com`
 2. **Username** — your Nextcloud login username
-3. **App password** — the password you generated above (not your regular login password)
+3. **App password** — the password you generated above (not your usual login password)
 
-Via the desktop UI, go to **Account Manager** → **Add Account** → select **Nextcloud**, fill in the three fields, and click **Connect**. No browser window is opened.
+The daemon identifies the account by the email address in your Nextcloud profile. If the profile has no email address, it uses your display name. To see the identifier, type `cloud-drive-sync account list`. Use this identifier for `--account` in `pair add`.
 
 ### Notes
 
-- Self-signed certificates: set `CDS_NEXTCLOUD_VERIFY_SSL=false` to disable certificate verification (not recommended for production)
-- The server URL should not include a trailing slash or `/remote.php/dav`
+- Do not add `/remote.php/dav` to the server URL. The daemon adds the WebDAV path itself. The daemon removes a trailing slash.
+- Cloud Drive Sync has no setting to turn off certificate verification. Thus the server must have a certificate that the machine trusts.
 
 ---
 
 ## Dropbox (OAuth 2.0 PKCE)
 
-Dropbox requires creating a free app in the Dropbox App Console. This is a one-time five-minute setup.
+Dropbox needs no setup. The daemon contains a Dropbox app key, and the PKCE flow does not need an app secret. You can use your own Dropbox app instead (see below).
 
 ### Create a Dropbox app
 
-1. Go to [https://www.dropbox.com/developers/apps](https://www.dropbox.com/developers/apps) and sign in
-2. Click **Create app**
-3. Choose **Scoped access**
-4. Choose **Full Dropbox** (or **App folder** if you want to limit access to one folder)
-5. Give the app a name (e.g. `my-cloud-drive-sync`) — this name must be unique on Dropbox
-6. Click **Create app**
-7. On the app settings page, note the **App key** — you will need this when adding the account
-8. Under **OAuth 2 — Redirect URIs**, add `http://localhost` and click **Add**
-9. Go to the **Permissions** tab and enable the following:
+This procedure is optional. Do it only if you want to use your own Dropbox app instead of the embedded app key.
+
+1. Go to [https://www.dropbox.com/developers/apps](https://www.dropbox.com/developers/apps) and sign in.
+2. Click **Create app**.
+3. Choose **Scoped access**.
+4. Choose **Full Dropbox** (or **App folder** if you want to limit access to one folder).
+5. Give the app a name (for example `my-cloud-drive-sync`). This name must be unique on Dropbox.
+6. Click **Create app**.
+7. On the app settings page, copy the **App key**.
+8. Go to the **Permissions** tab and enable these permissions:
    - `files.metadata.read`
    - `files.metadata.write`
    - `files.content.read`
    - `files.content.write`
-10. Click **Submit** at the bottom of the Permissions tab
+9. Click **Submit** at the bottom of the Permissions tab.
+10. Set `DBX_APP_KEY` to your app key in the environment of the daemon. Then restart the daemon.
+
+You do not need a redirect URI. The daemon uses the flow in which Dropbox shows the code on the screen.
 
 ### Add the account
 
-```bash
-cloud-drive-sync account add --provider dropbox
-```
+To add the account:
 
-When prompted, enter your **App key** from step 7 above. The daemon then opens your browser for the standard Dropbox OAuth flow — sign in and click **Allow**.
+1. Type this command:
+
+   ```bash
+   cloud-drive-sync account add --provider dropbox
+   ```
+
+2. The daemon opens your browser. Sign in and click **Allow**.
+3. Dropbox shows an authorization code. Copy the code.
+4. Paste the code at the prompt and press Enter.
 
 ### Headless
 
-```bash
-cloud-drive-sync account add --provider dropbox --headless
-```
+To add the account without a browser on the daemon machine:
 
-1. Enter your App key when prompted
-2. The daemon prints an authorization URL
-3. Open the URL in any browser and click **Allow**
-4. Dropbox shows an authorization code on screen
-5. Copy the code and paste it back into the terminal
+1. Type this command:
+
+   ```bash
+   cloud-drive-sync account add --provider dropbox --headless
+   ```
+
+2. The command shows an authorization URL. Open the URL in any browser and click **Allow**.
+3. Dropbox shows an authorization code. Copy the code.
+4. Paste the code at the prompt and press Enter.
 
 ---
 
 ## OneDrive (Azure AD)
 
-OneDrive requires registering a free application in the Azure Portal. No paid Azure subscription is needed — a free Microsoft account is sufficient.
+OneDrive needs a free application registration in the Azure Portal. You do not need a paid Azure subscription. A free Microsoft account is sufficient.
 
 ### Register an app in Azure
 
-1. Go to [https://portal.azure.com](https://portal.azure.com) and sign in with any Microsoft account
-2. Search for **App registrations** in the top search bar and open it
-3. Click **New registration**
+1. Go to [https://portal.azure.com](https://portal.azure.com) and sign in with any Microsoft account.
+2. Search for **App registrations** in the top search bar and open it.
+3. Click **New registration**.
 4. Fill in:
-   - **Name**: `Cloud Drive Sync` (or any name you prefer)
+   - **Name**: `Cloud Drive Sync` (or any name)
    - **Supported account types**: select **Accounts in any organizational directory and personal Microsoft accounts**
-   - **Redirect URI**: select **Public client/native (mobile & desktop)** from the dropdown, then enter `http://localhost:8400`
-5. Click **Register**
-6. On the overview page, note the **Application (client) ID** — you will need this when adding the account
-7. Go to **API permissions** in the left sidebar
-8. Click **Add a permission** → **Microsoft Graph** → **Delegated permissions**
+   - **Redirect URI**: select **Public client/native (mobile & desktop)** from the dropdown, then type `http://localhost:8400`
+5. Click **Register**.
+6. On the overview page, copy the **Application (client) ID**. You need it when you add the account.
+7. Go to **API permissions** in the left sidebar.
+8. Click **Add a permission** → **Microsoft Graph** → **Delegated permissions**.
 9. Search for and enable:
    - `Files.ReadWrite.All`
    - `User.Read`
-10. Click **Add permissions**
-11. Click **Grant admin consent** if you are an admin and prompted to do so (personal accounts skip this)
+10. Click **Add permissions**.
+11. If you are an admin and the portal asks you, click **Grant admin consent**. Personal accounts do not need this step.
+
+The daemon also requests `offline_access` at sign-in.
 
 ### Add the account
 
@@ -200,81 +248,112 @@ Enter your **Client ID** from step 6 when prompted. The browser opens for the Mi
 
 ### Headless / Device code flow
 
-OneDrive uses the device code flow for headless environments — no redirect URL needed, making it the most Docker-friendly option:
+For headless environments, OneDrive uses the device code flow. This flow needs no redirect URL and no code paste, so it is the easiest flow in Docker.
 
-```bash
-cloud-drive-sync account add --provider onedrive --headless
-```
+To add the account:
 
-1. The daemon prints a device code and verification URL, e.g.:
+1. Type this command:
+
+   ```bash
+   cloud-drive-sync account add --provider onedrive --headless
    ```
-   To sign in, use a web browser to open https://microsoft.com/devicelogin
-   and enter the code ABCD-EFGH to authenticate.
+
+2. The daemon shows a verification URL and a device code in its terminal and in its log. For example:
+
    ```
-2. Open `https://microsoft.com/devicelogin` on any device
-3. Enter the code shown in the terminal
-4. Sign in with your Microsoft account and click **Approve**
-5. The daemon detects the approval automatically — no pasting needed
+   To sign in, visit: https://microsoft.com/devicelogin
+   Enter code: ABCD-EFGH
+   ```
+
+3. Open the verification URL on any device.
+4. Type the code.
+5. Sign in with your Microsoft account and click **Approve**.
+
+The daemon finds the approval automatically. You do not paste anything.
 
 ---
 
 ## Box (OAuth 2.0)
 
-Box requires creating a free custom app in the Box Developer Console.
+Box needs a free custom app in the Box Developer Console.
+
+> **NOTE:** Box does not support folder renames and folder moves yet. A folder rename or move fails, and the daemon does not change the folder on Box ([issue #71](https://github.com/ciberkids/cloud-drive-sync/issues/71)).
 
 ### Create a Box app
 
-1. Go to [https://app.box.com/developers/console](https://app.box.com/developers/console) and sign in
-2. Click **Create New App**
-3. Select **Custom App**
-4. Select **OAuth 2.0** as the authentication method
-5. Give the app a name (e.g. `Cloud Drive Sync`) and click **Create App**
+1. Go to [https://app.box.com/developers/console](https://app.box.com/developers/console) and sign in.
+2. Click **Create New App**.
+3. Select **Custom App**.
+4. Select **OAuth 2.0** as the authentication method.
+5. Give the app a name (for example `Cloud Drive Sync`) and click **Create App**.
 6. On the **Configuration** tab:
-   - Note the **Client ID** and **Client Secret** — you will need both
-   - Under **Redirect URIs**, add `http://localhost:8400`
-   - Click **Save Changes**
+   - Copy the **Client ID** and the **Client Secret**. You need both.
+   - Under **Redirect URIs**, add `http://localhost:8400`.
+   - Click **Save Changes**.
 7. On the **Configuration** tab, scroll to **Application Scopes** and enable:
    - **Read all files and folders stored in Box**
    - **Write all files and folders stored in Box**
-8. Click **Save Changes**
+8. Click **Save Changes**.
 
 ### Add the account
 
-Set your credentials as environment variables before running the add command:
+The daemon reads the Client ID and the Client Secret from one of these sources:
 
-```bash
-export BOX_CLIENT_ID=your-client-id
-export BOX_CLIENT_SECRET=your-client-secret
-cloud-drive-sync account add --provider box
-```
+- The environment variables `BOX_CLIENT_ID` and `BOX_CLIENT_SECRET`, in the environment of the daemon.
+- The file `~/.config/cloud-drive-sync/box_client_config.json`, with the content `{"client_id": "...", "client_secret": "..."}`.
 
-The daemon opens your browser for the Box sign-in and authorization flow.
+The daemon needs these values only when you add the account. It stores them with the account credentials.
+
+> **CAUTION:** Set the environment variables before you start the daemon. If you set them only in the shell where you type `cloud-drive-sync account add`, the daemon does not see them.
+
+To add the account:
+
+1. Set the credentials and start the daemon:
+
+   ```bash
+   export BOX_CLIENT_ID=your-client-id
+   export BOX_CLIENT_SECRET=your-client-secret
+   cloud-drive-sync start
+   ```
+
+2. Type this command:
+
+   ```bash
+   cloud-drive-sync account add --provider box
+   ```
+
+3. The daemon opens your browser. Sign in to Box and click to grant access.
+4. Box sends the browser to your redirect URI. Nothing listens there, so the page does not load.
+5. Copy the value of the `code` parameter from the address bar. Copy only the value, not the full URL.
+6. Paste the code at the prompt and press Enter.
 
 ### Headless
 
-```bash
-export BOX_CLIENT_ID=your-client-id
-export BOX_CLIENT_SECRET=your-client-secret
-cloud-drive-sync account add --provider box --headless
-```
+To add the account without a browser on the daemon machine:
 
-1. The daemon prints an authorization URL
-2. Open the URL in any browser and sign in to Box
-3. Box shows an authorization code
-4. Paste the code back into the terminal
+1. Make the credentials available to the daemon, as in the procedure above.
+2. Type this command:
+
+   ```bash
+   cloud-drive-sync account add --provider box --headless
+   ```
+
+3. The command shows an authorization URL. Open the URL in any browser and sign in to Box.
+4. Copy the value of the `code` parameter from the address bar.
+5. Paste the code at the prompt and press Enter.
 
 ---
 
 ## Troubleshooting
 
-**"redirect_uri_mismatch" error (Dropbox / OneDrive / Box)**
-The redirect URI in your app registration does not match what the daemon sends. Double-check that you added exactly `http://localhost` (Dropbox) or `http://localhost:8400` (OneDrive, Box) — no trailing slash, correct port.
+**"redirect_uri_mismatch" error (OneDrive)**
+The redirect URI in your app registration is not the same as the URI that the daemon sends. The OneDrive browser flow sends `http://localhost:8400`. Make sure that you added exactly this URI, with no trailing slash. Dropbox uses no redirect URI. For Box, the daemon sends no redirect URI, so Box uses the URI in your app configuration.
 
 **Google "access_denied" after clicking Allow**
-The Google account may have organization policies blocking OAuth apps. Try with a personal Gmail account, or have a G Suite admin approve the app.
+Organization policies on the Google account can block OAuth apps. Try with a personal Gmail account, or ask a Google Workspace admin to approve the app.
 
 **Nextcloud "401 Unauthorized"**
-Make sure you are using an **app password**, not your regular Nextcloud login password. App passwords are generated in Settings → Security → Devices & sessions.
+Make sure that you use an **app password**, not your usual Nextcloud login password. You generate app passwords in Settings → Security → Devices & sessions.
 
-**Box / Dropbox credentials not found**
-`BOX_CLIENT_ID` / `BOX_CLIENT_SECRET` must be set in the same shell session where you run `cloud-drive-sync account add`. They are used only during initial account setup — not during ongoing sync.
+**Box "client_id and client_secret are required"**
+The daemon did not find the Box credentials. Set `BOX_CLIENT_ID` and `BOX_CLIENT_SECRET` in the environment of the daemon and restart the daemon. Or create `~/.config/cloud-drive-sync/box_client_config.json`. The daemon uses these values only when you add the account, not during sync.
