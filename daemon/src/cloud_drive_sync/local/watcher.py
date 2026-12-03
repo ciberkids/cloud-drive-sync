@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -23,6 +24,20 @@ from watchdog.observers import Observer
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("local.watcher")
+
+# How long a watchdog emitter may hold events before handing them over.
+#
+# From watchdog 7 the Windows emitter (ReadDirectoryChangesW) waits for the first
+# buffer, then keeps collecting for this long before it hands the batch over. At
+# watchdog's default of 1.0 s, every local change on Windows reached the debounce
+# loop a full second late, on top of ``debounce_delay``. inotify and FSEvents hand
+# events over as soon as they are read, so they are unaffected. The timeout is
+# kept at the default there: on the polling fallback it is the rescan interval,
+# and a short one would rescan the whole tree several times a second.
+#
+# Do not go near zero: the window is also what keeps the two halves of a
+# case-only rename in one batch.
+_WINDOWS_EMITTER_TIMEOUT = 0.1
 
 
 class ChangeType(Enum):
@@ -122,7 +137,9 @@ class DirectoryWatcher:
         """Start watching the directory."""
         loop = asyncio.get_running_loop()
         handler = _EventHandler(self._root, loop, self._raw_queue, self._ignore_hidden, self._ignore_patterns)
-        self._observer = Observer()
+        self._observer = (
+            Observer(timeout=_WINDOWS_EMITTER_TIMEOUT) if sys.platform == "win32" else Observer()
+        )
         self._observer.schedule(handler, str(self._root), recursive=True)
         self._observer.start()
         self._debounce_task = asyncio.create_task(self._debounce_loop())
