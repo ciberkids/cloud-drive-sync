@@ -1,15 +1,15 @@
 # Running Cloud Drive Sync as a Podman Quadlet
 
-Podman Quadlets are the cleanest way to run Cloud Drive Sync as a persistent service on a Fedora, RHEL, openSUSE, or any Podman-based server. You get full `systemctl` integration — start, stop, restart, logs, enable at boot — without needing Docker Compose or writing a `.service` file by hand.
+A Podman Quadlet is the easiest way to run Cloud Drive Sync as a permanent service on Fedora, RHEL, openSUSE or any other server with Podman. You get full `systemctl` integration: start, stop, restart, logs and start at boot. You do not need Docker Compose, and you do not write a `.service` file.
 
 ## What is a Quadlet?
 
-A Quadlet is a small `.container` file (plus optional `.volume` files) that Podman reads and turns into a full systemd service automatically. Place the files in the right directory, run `systemctl daemon-reload`, and the service appears — ready to `start`, `enable`, and `journal`.
+A Quadlet is a small `.container` file, plus optional `.volume` files. Podman reads these files and makes a systemd service from them. Put the files in the correct directory and type `systemctl daemon-reload`. The service is then available.
 
 - **System-wide** (runs as root or a service account): `/etc/containers/systemd/`
 - **Rootless / per-user** (recommended for homelabs): `~/.config/containers/systemd/`
 
-Quadlets are the modern, Podman-native alternative to Docker Compose for always-on services. They require **Podman 4.4+**, which ships by default on Fedora 38+, RHEL 9.2+, and openSUSE Leap 15.5+.
+For services that run all the time, Quadlets are the Podman alternative to Docker Compose. They need **Podman 4.4+**. Fedora 38+, RHEL 9.2+ and openSUSE Leap 15.5+ have this version by default.
 
 ## Prerequisites
 
@@ -27,13 +27,15 @@ Quadlets are the modern, Podman-native alternative to Docker Compose for always-
   # systemd 252 or higher is fine
   ```
 
-If you are on an older distro and `podman --version` prints something below 4.4, update Podman first — older versions do not support Quadlets.
+If `podman --version` shows a version below 4.4, update Podman first. Older versions do not support Quadlets.
 
 ## Installation (System-Wide)
 
-System-wide installation runs the container as root (or a dedicated service account). Use this on a NAS or server where you want the service to start before any user logs in.
+A system-wide installation runs the container as root (or as a dedicated service account). Use it on a NAS or a server where the service must start before a user logs in.
 
-1. **Copy the quadlet files** from the repo's `installer/` directory into `/etc/containers/systemd/`:
+To install the system-wide service:
+
+1. Copy the Quadlet files from the `installer/` directory of the repo into `/etc/containers/systemd/`:
 
    ```bash
    sudo cp installer/cloud-drive-sync.container \
@@ -43,52 +45,56 @@ System-wide installation runs the container as root (or a dedicated service acco
             /etc/containers/systemd/
    ```
 
-2. **Edit the container file** to match your setup:
+2. Open the container file:
 
    ```bash
    sudo $EDITOR /etc/containers/systemd/cloud-drive-sync.container
    ```
 
-   - Set `PUID` and `PGID` to your host user's numeric IDs so synced files are owned correctly:
+3. Set `PUID` and `PGID` to the numeric IDs of your host user. Then your host user owns the synced files. To find the IDs, type:
 
-     ```bash
-     id -u   # PUID
-     id -g   # PGID
-     ```
+   ```bash
+   id -u   # PUID
+   id -g   # PGID
+   ```
 
-     > This applies to a **rootful** unit in `/etc/containers/systemd/`, where those IDs mean the same thing inside the container as outside. In a **rootless** unit (`~/.config/containers/systemd/`) your host user is already the container's root, so leave `PUID`/`PGID` unset and add `UserNS=keep-id` instead — setting them there points the daemon at a subordinate UID that does not own your bind-mounted folders.
+   > **NOTE:** These steps are for a **rootful** unit in `/etc/containers/systemd/`. There, the IDs have the same meaning in the container and on the host. For a **rootless** unit, see [Installation (Rootless Podman)](#installation-rootless-podman).
 
-   - Uncomment and edit the `Volume=` lines for your sync folders (see [Customising Volume Mounts](#customising-volume-mounts) below).
+4. Remove the `#` from the `Volume=` lines for your sync folders, and change the paths. See [Customising Volume Mounts](#customising-volume-mounts) below.
 
-3. **Reload systemd** so it picks up the new unit:
+5. Reload systemd, so it reads the new unit:
 
    ```bash
    sudo systemctl daemon-reload
    ```
 
-4. **Start the service:**
+6. Start the service:
 
    ```bash
    sudo systemctl start cloud-drive-sync.service
    ```
 
-5. **Enable it at boot:**
+The service also starts at each boot. The `[Install]` section of the container file (`WantedBy=default.target`) does this.
 
-   ```bash
-   sudo systemctl enable cloud-drive-sync.service
-   ```
+> **NOTE:** Do not use `systemctl enable` on this service. systemd generates the unit, and `systemctl enable` does not work on generated units. The `[Install]` section replaces it.
 
 ## Installation (Rootless Podman)
 
-Rootless mode is ideal for homelabs — no root required, and the container runs entirely under your own user account.
+Rootless mode is a good choice for homelabs. You need no root access, and the container runs fully under your own user account.
 
-1. **Create the Quadlet directory** if it does not exist:
+> **WARNING:** In a rootless unit, do not set `PUID` and `PGID`. The shipped container file sets them to `1000`, so you must remove them. In a rootless container, the root user of the container is already your host user. With `PUID` set, the entrypoint gives all files under `/data` to a subordinate UID. Then your host user no longer owns the files in your sync folders.
+
+> **CAUTION:** Do not add `UserNS=keep-id`. With it, the container stops at start with `Permission denied: '/app/.config'`.
+
+To install the rootless service:
+
+1. Create the Quadlet directory, if it does not exist:
 
    ```bash
    mkdir -p ~/.config/containers/systemd/
    ```
 
-2. **Copy the quadlet files:**
+2. Copy the Quadlet files:
 
    ```bash
    cp installer/cloud-drive-sync.container \
@@ -98,36 +104,39 @@ Rootless mode is ideal for homelabs — no root required, and the container runs
       ~/.config/containers/systemd/
    ```
 
-3. **Edit the container file:**
+3. Open the container file:
 
    ```bash
    $EDITOR ~/.config/containers/systemd/cloud-drive-sync.container
    ```
 
-   Update `PUID`/`PGID` and uncomment your sync volume mounts.
+4. Remove the `Environment=PUID=1000` and `Environment=PGID=1000` lines.
 
-4. **Reload the user-level systemd:**
+5. Remove the `#` from the `Volume=` lines for your sync folders, and change the paths. See [Customising Volume Mounts](#customising-volume-mounts) below.
+
+6. Reload the user-level systemd:
 
    ```bash
    systemctl --user daemon-reload
    ```
 
-5. **Start and enable the service:**
+7. Start the service:
 
    ```bash
    systemctl --user start cloud-drive-sync.service
-   systemctl --user enable cloud-drive-sync.service
    ```
 
-   > **Tip:** To keep the service running after you log out (useful on a server), enable lingering for your user:
-   >
-   > ```bash
-   > loginctl enable-linger $USER
-   > ```
+The service also starts each time you log in. The `[Install]` section of the container file does this. Do not use `systemctl --user enable`: it does not work on generated units.
+
+> **NOTE:** To keep the service running after you log out, and to start it at boot, enable lingering for your user. This is useful on a server:
+>
+> ```bash
+> loginctl enable-linger $USER
+> ```
 
 ## Managing the Service
 
-All the usual `systemctl` commands work. For system-wide installation, omit `--user`.
+All the usual `systemctl` commands work. For a system-wide installation, omit `--user`.
 
 | Task | Command |
 |------|---------|
@@ -136,22 +145,22 @@ All the usual `systemctl` commands work. For system-wide installation, omit `--u
 | Start | `systemctl [--user] start cloud-drive-sync` |
 | Stop | `systemctl [--user] stop cloud-drive-sync` |
 | Restart | `systemctl [--user] restart cloud-drive-sync` |
-| Enable at boot | `systemctl [--user] enable cloud-drive-sync` |
-| Disable at boot | `systemctl [--user] disable cloud-drive-sync` |
+| Start at boot | Keep the `[Install]` section in the `.container` file. `systemctl enable` does not work on generated units |
+| Do not start at boot | Remove the `[Install]` section, then `systemctl [--user] daemon-reload` |
 
-Once the service is running, the web management UI is available at:
+When the service runs, the web management UI is at:
 
 ```
 http://<server-ip>:8080
 ```
 
-Although this is a headless deployment with no desktop session, you still get the complete graphical interface: the daemon serves the web UI itself over HTTP, and no separate web server is involved. The container's default command is `start --foreground --http-port 8080`, so it is enabled without any configuration on your part — the `PublishPort=8080:8080` line in the Quadlet file is all that is needed to reach it. It is the same UI as the desktop app and is backed by the same request handler, so the browser, the CLI and the desktop app all act on one daemon. Full details and the endpoint reference: [HTTP Server (Web UI + REST API)](Daemon#http-server-web-ui--rest-api).
+This is a headless deployment with no desktop session, but you get the full graphical interface. The daemon serves the web UI itself over HTTP. There is no separate web server. The default command of the container is `start --foreground --http-port 8080`. Thus the UI is on without more configuration. The `PublishPort=8080:8080` line in the Quadlet file is sufficient to reach it. It is the same UI as the desktop app, with the same request handler. Thus the browser, the CLI and the desktop app all control one daemon. For more information and the endpoint reference, see [HTTP Server (Web UI + REST API)](Daemon#http-server-web-ui--rest-api).
 
-> 🔑 **A new deployment generates its own access token on first start and prints it.** Read it with `journalctl [--user] -u cloud-drive-sync | grep -A3 "First run"`, then paste it into the sign-in page. It is stored in the config volume and survives restarts.
+> **NOTE:** **A new deployment makes its own access token on its first start, and prints it.** To read the token, type `journalctl [--user] -u cloud-drive-sync | grep -A3 "First run"`. Then paste the token into the sign-in page. The daemon keeps the token in the config volume, so the token stays after a restart.
+
+> **WARNING:** **A deployment whose config volume already exists gets no token.** Also, `PublishPort=8080:8080` publishes the port on all network interfaces of the server. This is a larger risk than on a laptop, because other people can usually reach a server. Anyone who opens the address can add or remove cloud accounts, change where your data syncs, and disable delete protection. In this case, the daemon logs a `NO AUTHENTICATION` warning at each start.
 >
-> ⚠️ **A deployment whose config volume already exists is left alone** — no token — and `PublishPort=8080:8080` exposes it on every interface of the server, which matters more here than on a laptop, since this is typically a machine other people can reach. Anyone who opens that address can add or remove cloud accounts, change where your data syncs, and switch off delete protection. The daemon logs a `NO AUTHENTICATION` warning on every start when that applies to you.
->
-> Set one in the Quadlet file. Keep it in a separate file rather than inline, so the secret is not world-readable alongside the unit:
+> To set a token, add it in the Quadlet file. Put the token in a separate file, not in the unit. Then the secret is not world-readable with the unit:
 >
 > ```ini
 > [Container]
@@ -159,42 +168,60 @@ Although this is a headless deployment with no desktop session, you still get th
 > ```
 >
 > ```bash
-> install -m 600 /dev/null ~/.config/cloud-drive-sync/secrets.env
+> install -D -m 600 /dev/null ~/.config/cloud-drive-sync/secrets.env
 > echo "CDS_HTTP_TOKEN=$(openssl rand -hex 32)" > ~/.config/cloud-drive-sync/secrets.env
 > ```
 >
-> The daemon logs a warning on every start where the port is reachable off-box without a token, so an unprotected deployment is not silent.
+> In a system-wide unit, `%h` is the home directory of root (`/root`). Thus run the two commands as root, or use an absolute path such as `/etc/cloud-drive-sync/secrets.env`.
 >
-> To restrict it further, publish it to loopback only — `PublishPort=127.0.0.1:8080:8080` — and reach it over an SSH tunnel:
+> For more protection, publish the port to loopback only (`PublishPort=127.0.0.1:8080:8080`). Then connect through an SSH tunnel:
 >
 > ```bash
 > ssh -L 8080:localhost:8080 user@server
 > # then open http://localhost:8080 on your own machine
 > ```
 >
-> For permanent remote access, put a reverse proxy in front of it that terminates TLS, and set `CDS_HTTP_TOKEN` so the daemon is protected even if the proxy is bypassed. See [Authentication](Daemon#authentication).
+> For permanent remote access, put a reverse proxy that terminates TLS in front of the port. Also set `CDS_HTTP_TOKEN`: then the daemon is protected if a client goes around the proxy. See [Authentication](Daemon#authentication).
 
 ### Letting an AI assistant manage sync
 
-The container ships an [MCP](https://modelcontextprotocol.io) server for AI clients, off by default. Add to the `[Container]` section of your Quadlet file:
+The container contains an [MCP](https://modelcontextprotocol.io) server for AI clients. It is off by default. To enable it, add these lines to the `[Container]` section of your Quadlet file:
 
 ```ini
 PublishPort=127.0.0.1:8081:8081
 Environment=CDS_MCP_PORT=8081
-Environment=CDS_MCP_ALLOWED_HOSTS=*
 ```
 
-Reload with `systemctl --user daemon-reload && systemctl --user restart cloud-drive-sync`, then reach it at `http://localhost:8081/mcp` — over an SSH tunnel if the server is remote, since publishing to `127.0.0.1` deliberately keeps it off the network. It is read-only unless you also set `Environment=CDS_MCP_ALLOW_WRITES=1`. See [MCP Server](Daemon#mcp-server-for-ai-assistants).
+Then reload systemd and restart the service:
+
+```bash
+systemctl [--user] daemon-reload
+systemctl [--user] restart cloud-drive-sync
+```
+
+The server is at `http://localhost:8081/mcp`. The publication to `127.0.0.1` keeps the port off the network. Thus, if the server is remote, connect through an SSH tunnel.
+
+The server is read-only by default. To let it change the state, also set `Environment=CDS_MCP_ALLOW_WRITES=1`.
+
+The server accepts only the host names `localhost`, `127.0.0.1` and `[::1]`. An SSH tunnel to `localhost` does not need more. If your client uses a different host name, add it with `Environment=CDS_MCP_ALLOWED_HOSTS=nas.local:*`.
+
+> **WARNING:** The value `*` disables the host check. Then a browser on a machine that can reach the port can control the endpoint.
+
+See [MCP Server](Daemon#mcp-server-for-ai-assistants).
 
 ## Adding Accounts
 
-The easiest way to add a cloud account is through the **web UI** at `http://<server-ip>:8080`:
+The easiest way to add a cloud account is the **web UI** at `http://<server-ip>:8080`.
 
-1. Go to the **Accounts** tab and click **Add Account**
-2. Choose your provider (Google Drive, OneDrive, Dropbox, Nextcloud, Box)
-3. Follow the on-screen instructions — for OAuth providers this involves copying an authorization URL and pasting back the redirect URL; for Nextcloud it is a simple form
+To add an account in the web UI:
 
-You can also add accounts from the command line by exec-ing into the running container:
+1. Go to the **Account** tab and click **Add Account**.
+2. Select your provider (Google Drive, OneDrive, Dropbox, Nextcloud, Box).
+3. Follow the steps on the page:
+   - For Google Drive, Dropbox and Box, open the sign-in link and sign in. Then paste the result back into the page. For Google Drive, paste the full redirect URL. For Dropbox and Box, paste only the authorization code.
+   - For Nextcloud, fill in a form.
+
+You can also add accounts from the command line, with `podman exec` in the running container:
 
 ```bash
 # Google Drive (headless — prints an auth URL, paste the redirect URL back)
@@ -210,11 +237,11 @@ podman exec cloud-drive-sync \
   python -m cloud_drive_sync account list
 ```
 
-For full headless authentication instructions for each provider, see [DAEMON.md — Headless Authentication](DAEMON.md#headless-authentication).
+For the headless authentication steps for each provider, see [Headless Authentication](Daemon#headless-authentication).
 
 ## Auto-Updates
 
-The `.container` file includes `AutoUpdate=registry`, which tells Podman to check the container registry for a newer image. Enable the built-in auto-update timer to have Podman check daily and restart the service automatically when a new release is published:
+The `.container` file contains `AutoUpdate=registry`. With it, Podman can look for a newer image in the container registry. To look each day, enable the auto-update timer of Podman. When a new release is available, Podman then restarts the service with the new image:
 
 ```bash
 # System-wide
@@ -224,17 +251,17 @@ sudo systemctl enable --now podman-auto-update.timer
 systemctl --user enable --now podman-auto-update.timer
 ```
 
-To trigger an immediate update check:
+To look for an update immediately, type:
 
 ```bash
 podman auto-update
 ```
 
-Podman will pull the new image, stop the old container, and restart it — all while preserving your volumes and configuration.
+Podman pulls the new image, stops the old container and starts a new one. Your volumes and your configuration stay.
 
 ## Customising Volume Mounts
 
-To sync folders from your host into the container, add `Volume=` lines to the `[Container]` section of the `.container` file. Container paths must be under `/data/`.
+To sync host folders, add `Volume=` lines to the `[Container]` section of the `.container` file. Put the container paths under `/data/`. The image and its entrypoint use `/data` for sync folders. The daemon itself does not enforce this.
 
 For example, to sync a media library and a documents folder:
 
@@ -246,11 +273,13 @@ Volume=/srv/media:/data/media
 Volume=/home/alice/Documents:/data/documents
 ```
 
-Then, inside the web UI (or via the REST API), add sync pairs pointing at `/data/media` and `/data/documents` as the local path.
+> **NOTE:** On a host where SELinux is in enforcing mode (e.g. Fedora, RHEL), the container cannot write to a bind mount without a label. Add `:Z` to each line, for example `Volume=/srv/media:/data/media:Z`. Podman then relabels the host folder and all files in it for the container.
 
-You can mount as many folders as you like. The container path is what the daemon sees; the host path is where the files actually live on your server.
+Then add sync pairs in the web UI (or with the REST API). Use `/data/media` and `/data/documents` as the local paths.
 
-> **Heads-up:** After editing the `.container` file, reload the daemon and restart the service:
+You can mount as many folders as necessary. The daemon sees the container path. The files are at the host path on your server.
+
+> **CAUTION:** After you change the `.container` file, reload systemd and restart the service. Otherwise the change has no effect:
 >
 > ```bash
 > systemctl [--user] daemon-reload
@@ -259,70 +288,82 @@ You can mount as many folders as you like. The container path is what the daemon
 
 ## Volumes
 
-Three named volumes are created automatically by Podman and persist across container restarts and image updates:
+Podman creates three named volumes automatically. They stay when the container restarts and when the image updates. Quadlet adds the prefix `systemd-` to each volume name:
 
 | Volume | Mount inside container | Purpose |
 |--------|----------------------|---------|
-| `cloud-drive-sync-config` | `/root/.config/cloud-drive-sync` | `config.toml` and sync-pair settings |
-| `cloud-drive-sync-data` | `/root/.local/share/cloud-drive-sync` | OAuth credentials and sync database |
-| `cloud-drive-sync-run` | `/run/cloud-drive-sync` | IPC socket (used by the CLI on the host) |
+| `systemd-cloud-drive-sync-config` | `/root/.config/cloud-drive-sync` | `config.toml` and sync-pair settings |
+| `systemd-cloud-drive-sync-data` | `/root/.local/share/cloud-drive-sync` | OAuth credentials and sync database |
+| `systemd-cloud-drive-sync-run` | `/run/cloud-drive-sync` | IPC socket, as `cloud-drive-sync/cloud-drive-sync.sock` |
 
-To inspect or back up a volume:
+To examine or back up a volume (for a system-wide unit, use `sudo`):
 
 ```bash
-podman volume inspect cloud-drive-sync-config
-podman volume export cloud-drive-sync-config > config-backup.tar
+podman volume inspect systemd-cloud-drive-sync-config
+podman volume export systemd-cloud-drive-sync-config > config-backup.tar
 ```
 
 ## Using the CLI from the Host
 
-The IPC socket is exposed via the `cloud-drive-sync-run` volume, so you can run CLI commands from your host without exec-ing into the container, as long as you have the daemon package installed locally:
+The `systemd-cloud-drive-sync-run` volume contains the IPC socket of the daemon. Thus you can run CLI commands on the host, without `podman exec`. The host must have the daemon package installed.
+
+The CLI does not find this socket automatically. To use it, set `XDG_RUNTIME_DIR` to the mount point of the volume:
 
 ```bash
-cloud-drive-sync status
-cloud-drive-sync account list
-cloud-drive-sync sync
+export XDG_RUNTIME_DIR=$(podman volume inspect systemd-cloud-drive-sync-run --format '{{.Mountpoint}}')
+cloud-drive-sync-daemon account list
+cloud-drive-sync-daemon sync
 ```
 
-The CLI automatically finds the socket at `/run/cloud-drive-sync` (via `XDG_RUNTIME_DIR`).
+Set this variable only in the shell that you use for these commands. Other programs also use `XDG_RUNTIME_DIR`.
+
+> **NOTE:** For a system-wide unit, the volume is in the storage of root. Run the commands as root.
+
+> **CAUTION:** Do not run `status` this way. `status` reads the PID file, not the socket, so it always shows `Daemon is not running.`. It also deletes the PID file in the volume.
 
 ## Troubleshooting
 
 **The service unit is not found after `daemon-reload`**
 
-Make sure all four files (`.container` and the three `.volume` files) are in the same directory. Quadlet only generates the service if all referenced volume files are present alongside the container file.
+Make sure that all four files (`.container` and the three `.volume` files) are in the same directory. Quadlet makes the service only if all the volume files that the container file names are in that directory.
 
 **Container exits immediately / permission errors on volumes**
 
-First check which kind of unit you are running, because the fix is opposite in each.
+First, find which type of unit you have. The fix is different for each type.
 
-*Rootful* (`/etc/containers/systemd/`): check that `PUID` and `PGID` match your host user's actual IDs (`id -u` / `id -g`). If the named volumes were previously created as root, you may need to remove and recreate them:
+*Rootful* (`/etc/containers/systemd/`): make sure that `PUID` and `PGID` are the IDs of your host user (`id -u` / `id -g`). At each start, the entrypoint changes the owner of the volumes to these IDs. Thus a restart is sufficient after you change them:
 
 ```bash
-podman volume rm cloud-drive-sync-config cloud-drive-sync-data cloud-drive-sync-run
-systemctl [--user] start cloud-drive-sync
+sudo systemctl restart cloud-drive-sync
 ```
 
-*Rootless* (`~/.config/containers/systemd/`): **remove `PUID` and `PGID` entirely** and add `UserNS=keep-id` instead. Your host user is already the container's root there, so setting those IDs points the daemon at a subordinate UID that does not own your bind-mounted folders — the container starts, then cannot write to the directories you asked it to sync. Matching them to `id -u` is the right answer for a rootful unit and the wrong one here.
+> **WARNING:** Do not remove the volumes to fix ownership. They contain your configuration, your account credentials and the sync database.
+
+*Rootless* (`~/.config/containers/systemd/`): **remove `PUID` and `PGID`**, and do not add `UserNS=keep-id`. In a rootless container, the root user of the container is already your host user. If you set `PUID` and `PGID` to your `id -u`, they point to a subordinate UID. That is correct for a rootful unit and incorrect here. With `UserNS=keep-id`, the container stops at start with `Permission denied: '/app/.config'`.
 
 **The container starts but nothing syncs, or writes fail on a mounted folder**
 
-Usually the rootless case immediately above. Confirm what the daemon is running as and what it sees:
+Find the UID of the daemon and the owners of the mounted folders:
 
 ```bash
 podman exec cloud-drive-sync sh -c 'grep ^Uid /proc/1/status; ls -ldn /data/*'
 ```
 
-If the mounted directory is owned by `0` while the process runs as some other UID, that is the mismatch.
+- If the owners are correct but writes fail, and SELinux is in enforcing mode, add `:Z` to the `Volume=` lines. See [Customising Volume Mounts](#customising-volume-mounts).
+- If a rootless unit had `PUID` set, the files on the host can belong to a large subordinate UID. To find them, type `ls -ln` on the host folder. To give the files back to your user, remove `PUID` and `PGID`, then type:
+
+  ```bash
+  podman unshare chown -R 0:0 /path/to/your/folder
+  ```
 
 **Container exits with `Permission denied: '/root/.config/cloud-drive-sync'`**
 
-Fixed in v2.4.0 — `/root` was not traversable by the remapped user, so any unit setting `PUID`/`PGID` crashed on startup. Pull a current image.
+This was fixed in v2.4.0. Before v2.4.0, the remapped user could not go through `/root`, so each unit with `PUID`/`PGID` stopped at start. Pull a current image.
 
 **Port 8080 is already in use**
 
-Change the host-side port in the `PublishPort` line — for example `PublishPort=9090:8080` — then reload and restart.
+Change the host port in the `PublishPort` line, for example `PublishPort=9090:8080`. Then reload systemd and restart the service.
 
 **`podman auto-update` does not restart the service**
 
-Verify the `.container` file contains `AutoUpdate=registry` and that the `podman-auto-update.timer` is active (`systemctl [--user] status podman-auto-update.timer`).
+Make sure that the `.container` file contains `AutoUpdate=registry`. Also make sure that `podman-auto-update.timer` is active (`systemctl [--user] status podman-auto-update.timer`).
