@@ -90,6 +90,8 @@ class SyncAction:
     stored_entry: SyncEntry | None = None
     reason: str = ""
     dest_path: str | None = None
+    # SyncEntry records no file/folder distinction, so a folder MOVE says so here.
+    is_directory: bool = False
 
 
 def detect_moves(actions: list[SyncAction]) -> list[SyncAction]:
@@ -118,7 +120,10 @@ def detect_moves(actions: list[SyncAction]) -> list[SyncAction]:
     move_actions: list[SyncAction] = []
 
     for a in actions:
-        if a.action == ActionType.UPLOAD and a.local_info:
+        # An UPLOAD over a tracked path is an update, not the far end of a rename:
+        # moving the deleted file onto it would leave two remote copies of that
+        # name and orphan the one the database tracked.
+        if a.action == ActionType.UPLOAD and a.local_info and a.stored_entry is None:
             md5 = a.local_info.md5
             if md5 and md5 in delete_by_md5:
                 candidates = delete_by_md5[md5]
@@ -320,7 +325,8 @@ def filter_actions_by_mode(
         blocked = {ActionType.DOWNLOAD, ActionType.DELETE_LOCAL}
         conflict_resolution = ActionType.UPLOAD
     elif sync_mode == "download_only":
-        blocked = {ActionType.UPLOAD, ActionType.DELETE_REMOTE}
+        # MOVE is a local rename pushed to the remote, the same direction as UPLOAD.
+        blocked = {ActionType.UPLOAD, ActionType.DELETE_REMOTE, ActionType.MOVE}
         conflict_resolution = ActionType.DOWNLOAD
     else:
         return actions
@@ -588,6 +594,16 @@ def apply_strategy_overrides(
                     stored_entry=action.stored_entry,
                     reason="remote_wins: re-download after local deletion",
                 ))
+            elif action.action == ActionType.MOVE and action.is_directory:
+                # The file-style undo below would rmtree the renamed folder and then
+                # "download" a folder id, which cannot work, losing whatever the
+                # folder held that the remote did not. Leave the folder as it is.
+                log.warning(
+                    "remote_wins: not undoing local folder rename %s -> %s; "
+                    "the remote keeps the old name",
+                    action.path,
+                    action.dest_path,
+                )
             elif action.action == ActionType.MOVE:
                 # Undo local rename: delete the renamed copy, re-download the original
                 if action.dest_path:
