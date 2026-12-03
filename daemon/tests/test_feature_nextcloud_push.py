@@ -290,14 +290,17 @@ async def test_the_first_poll_after_startup_always_reconciles():
 
 async def test_reconciliation_runs_on_its_interval_even_while_push_is_healthy():
     """notify_push is explicitly best-effort: a notification may never be sent."""
-    poller, fallback = _poller(reconcile_interval=0.05)
+    poller, fallback = _poller(reconcile_interval=60)
     poller._connected = True
     poller._last_reconcile = asyncio.get_running_loop().time()
 
     await poller.poll_changes("tok")
     assert fallback.walks == 0
 
-    await asyncio.sleep(0.06)
+    # The interval passes. Moved by hand rather than slept: asyncio wakes a timer
+    # up to one clock resolution early (about 15 ms on Windows), so a 60 ms sleep
+    # against a 50 ms interval failed there now and then.
+    poller._last_reconcile -= 61
     await poller.poll_changes("tok")
 
     assert fallback.walks == 1
