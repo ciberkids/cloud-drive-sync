@@ -45,6 +45,7 @@ class Live:
     client: MockDriveClient
     db: Database
     engine: SyncEngine | None = None
+    ops: MockFileOperations | None = None
     uploads: list[str] = field(default_factory=list)
     remote_deletes: list[str] = field(default_factory=list)
 
@@ -85,7 +86,7 @@ async def running(tmp_path: Path, dirs):
     await db.open()
     client = MockDriveClient(remote)
     ops = MockFileOperations(client)
-    live = Live(local, remote, client, db)
+    live = Live(local, remote, client, db, ops=ops)
 
     real_upload, real_delete = ops.upload_file, ops.delete_remote
 
@@ -288,3 +289,77 @@ async def test_a_deletion_event_for_a_file_that_still_exists_is_an_edit(running:
     await asyncio.sleep(QUIET)
     assert running.remote_deletes == [], "a file that exists was deleted on the remote"
     assert running.id_of("seed.txt") == before
+
+
+async def test_a_path_the_daemon_is_changing_is_not_read_as_a_user_deletion(running: Live):
+    """keep_both renames the local file, then downloads the remote one to its name.
+
+    Until that download lands, the original path is absent but tracked, which is
+    exactly what a user deletion looks like. The executor holds such paths, and
+    the local loop must leave them alone, or it trashes the file being downloaded.
+    Released, with the grace period over, the same event is a deletion again:
+    that half proves the test can fail.
+    """
+    from cloud_drive_sync.local.watcher import ChangeType, LocalChange
+
+    engine = running.engine
+    assert engine is not None
+    ps = engine._pairs["pair_0"]
+    seed_id = running.id_of("seed.txt")
+
+    ps.executor.hold("seed.txt")
+    (running.local / "seed.txt").unlink()  # as keep_both's rename leaves it
+    await ps.watcher.changes.put(LocalChange(ChangeType.DELETED, "seed.txt"))
+    await asyncio.sleep(QUIET)
+    assert seed_id not in running.remote_deletes, "a held path was planned as a user deletion"
+
+    ps.executor.release("seed.txt")
+    ps.executor._held_until.clear()  # skip the grace period
+    await ps.watcher.changes.put(LocalChange(ChangeType.DELETED, "seed.txt"))
+    await _until(lambda: seed_id in running.remote_deletes, "after release the deletion was never planned")
+
+
+def test_a_released_path_stays_held_for_the_grace_period():
+    from cloud_drive_sync.sync.executor import SyncExecutor
+
+    ex = SyncExecutor.__new__(SyncExecutor)
+    ex._held, ex._held_until = {}, {}
+    ex.hold("a.txt")
+    ex.hold("a.txt")
+    ex.release("a.txt")
+    assert ex.is_held("a.txt"), "released once of twice"
+    ex.release("a.txt")
+    assert ex.is_held("a.txt"), "grace period"
+    ex._held_until["a.txt"] = time.monotonic() - 1
+    assert not ex.is_held("a.txt")
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+async def test_an_edit_to_an_accented_name_is_uploaded_not_deleted(running: Live, form: str):
+    """Presence is a name comparison; macOS may report a different Unicode form."""
+    import unicodedata
+
+    name = unicodedata.normalize(form, "café.txt")
+    (running.local / name).write_text("v1")
+    await _until(lambda: any(unicodedata.normalize("NFC", n) == "café.txt" for n in running.live_files()),
+                 "the accented file never reached the remote")
+    await asyncio.sleep(1.0)
+    (running.local / name).write_text("v2")
+    await asyncio.sleep(QUIET)
+    assert running.remote_deletes == [], "an edit to an accented name deleted it on the remote"
+
+
+def test_a_folder_that_cannot_be_listed_is_unknown_not_absent(tmp_path: Path, monkeypatch):
+    from cloud_drive_sync.sync import engine as engine_module
+
+    def refuse(path):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(engine_module.os, "listdir", refuse)
+    assert engine_module._ExactPresence(tmp_path)("a/b.txt") is None
+
+
+def test_a_folder_that_is_gone_means_its_files_are_absent(tmp_path: Path):
+    from cloud_drive_sync.sync.engine import _ExactPresence
+
+    assert _ExactPresence(tmp_path)("gone/b.txt") is False

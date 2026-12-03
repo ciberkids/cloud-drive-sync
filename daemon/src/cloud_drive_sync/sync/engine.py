@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import os
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -107,22 +108,39 @@ class _ExactPresence:
     rename (``seed.txt`` -> ``Seed.txt``) the old name would still "exist" and
     the rename could not be told apart from an edit. Directory listings are
     cached for one batch.
+
+    Returns ``None`` when the answer is unknown (the folder could not be
+    listed for a reason other than being gone): absence plans a remote
+    deletion, so an error must never be read as absence.
     """
 
     def __init__(self, root: Path) -> None:
         self._root = root
         self._listings: dict[Path, set[str] | None] = {}
 
-    def __call__(self, rel: str) -> bool:
+    def __call__(self, rel: str) -> bool | None:
         path = self._root / rel
         parent = path.parent
         if parent not in self._listings:
             try:
                 self._listings[parent] = set(os.listdir(parent))
-            except OSError:
+            except (FileNotFoundError, NotADirectoryError):
+                self._listings[parent] = set()  # the folder itself is gone
+            except OSError as exc:
+                log.warning("Cannot list %s (%s); leaving its changes for later", parent, exc)
                 self._listings[parent] = None
         names = self._listings[parent]
-        return names is not None and path.name in names
+        if names is None:
+            return None
+        if path.name in names:
+            return True
+        if not path.name.isascii():
+            # macOS may report a name decomposed (NFD) that the listing holds
+            # composed (NFC), or the reverse. Compare normalised forms; this can
+            # only turn an absence into a presence, never cause a deletion.
+            wanted = unicodedata.normalize("NFC", path.name)
+            return any(unicodedata.normalize("NFC", n) == wanted for n in names if not n.isascii())
+        return False
 
 
 @dataclass
@@ -434,85 +452,103 @@ class SyncEngine:
             # Forward any pending user resolutions from the global resolver
             pair_resolver._pending_resolutions = self._conflict_resolver._pending_resolutions
             resolved_actions: list[SyncAction] = []
-            for action in actions:
-                if action.action == ActionType.CONFLICT:
-                    result = await pair_resolver.resolve(
-                        path=action.path,
-                        local_path=local_root / action.path,
-                        local_mtime=action.local_info.mtime if action.local_info else 0,
-                        remote_mtime=0,
-                        conflict=ConflictRecord(
+            # keep_both renames the local file inside resolve(), before the
+            # executor downloads the remote version to the freed name. Hold
+            # each such path until this pass has executed (released below).
+            held: list[str] = []
+            try:
+                for action in actions:
+                    if action.action == ActionType.CONFLICT:
+                        if ps.executor:
+                            ps.executor.hold(action.path)
+                            held.append(action.path)
+                        result = await pair_resolver.resolve(
                             path=action.path,
-                            pair_id=pair_id,
-                            local_md5=action.local_info.md5 if action.local_info else "",
-                            remote_md5=action.remote_info.get("md5Checksum", "")
-                            if action.remote_info
-                            else "",
-                        ),
-                        notify_callback=self._notify_callback,
-                    )
-                    if result:
-                        resolved_actions.append(result)
-                        # Log the auto-resolution so it appears in the Activity tab (#41).
-                        # ask_user strategy leaves result=None (pending) — those are
-                        # logged by _mark_conflict in the executor instead.
-                        if effective_strategy != "ask_user":
-                            kept = "local" if result.action == ActionType.UPLOAD else "remote"
-                            await self._db.add_log_entry(SyncLogEntry(
-                                action="conflict",
+                            local_path=local_root / action.path,
+                            local_mtime=action.local_info.mtime if action.local_info else 0,
+                            remote_mtime=0,
+                            conflict=ConflictRecord(
                                 path=action.path,
                                 pair_id=pair_id,
-                                status="success",
-                                detail=f"Auto-resolved ({effective_strategy}): kept {kept} copy",
+                                local_md5=action.local_info.md5 if action.local_info else "",
+                                remote_md5=action.remote_info.get("md5Checksum", "")
+                                if action.remote_info
+                                else "",
+                            ),
+                            notify_callback=self._notify_callback,
+                        )
+                        if result:
+                            # The resolver knows the path and the decision, not the
+                            # remote file. Without these a keep_both DOWNLOAD failed
+                            # with "No remote ID" right after the local copy had been
+                            # renamed away, leaving the original name empty.
+                            result.remote_info = result.remote_info or action.remote_info
+                            result.stored_entry = result.stored_entry or action.stored_entry
+                            result.local_info = result.local_info or action.local_info
+                            resolved_actions.append(result)
+                            # Log the auto-resolution so it appears in the Activity tab (#41).
+                            # ask_user strategy leaves result=None (pending) — those are
+                            # logged by _mark_conflict in the executor instead.
+                            if effective_strategy != "ask_user":
+                                kept = "local" if result.action == ActionType.UPLOAD else "remote"
+                                await self._db.add_log_entry(SyncLogEntry(
+                                    action="conflict",
+                                    path=action.path,
+                                    pair_id=pair_id,
+                                    status="success",
+                                    detail=f"Auto-resolved ({effective_strategy}): kept {kept} copy",
+                                ))
+                    else:
+                        resolved_actions.append(action)
+
+                # For upload_only pairs, reconcile remote orphans: files that exist on
+                # remote but no longer locally.  plan_initial_sync with stored_entries may
+                # already have generated DELETE_REMOTE for some of these; the reconcile
+                # block picks up any that slipped through (e.g. when stored_entries was
+                # empty on the first ever run).  Only delete files we *previously* synced
+                # (DB entry exists) — brand-new remote-only files are left untouched so a
+                # first-time setup with existing remote content is safe.
+                if ps.pair.sync_mode == "upload_only":
+                    remote_paths = {rf.get("relativePath", rf.get("name", "")) for rf in remote_files}
+                    remote_paths.discard("")
+                    local_paths = set(local_files.keys())
+                    orphan_paths = remote_paths - local_paths
+                    already_deleting = {
+                        a.path for a in resolved_actions if a.action == ActionType.DELETE_REMOTE
+                    }
+                    orphan_actions: list[SyncAction] = []
+                    for opath in orphan_paths:
+                        if opath in already_deleting:
+                            continue
+                        entry = stored_entries.get(opath)
+                        if entry and entry.remote_id:
+                            orphan_actions.append(SyncAction(
+                                ActionType.DELETE_REMOTE,
+                                opath,
+                                stored_entry=entry,
+                                reason="upload_only: locally deleted, removing from remote",
                             ))
-                else:
-                    resolved_actions.append(action)
+                    if orphan_actions:
+                        log.info(
+                            "upload_only reconcile: %d orphaned remote files to remove for %s",
+                            len(orphan_actions), pair_id,
+                        )
+                        resolved_actions = resolved_actions + orphan_actions
 
-            # For upload_only pairs, reconcile remote orphans: files that exist on
-            # remote but no longer locally.  plan_initial_sync with stored_entries may
-            # already have generated DELETE_REMOTE for some of these; the reconcile
-            # block picks up any that slipped through (e.g. when stored_entries was
-            # empty on the first ever run).  Only delete files we *previously* synced
-            # (DB entry exists) — brand-new remote-only files are left untouched so a
-            # first-time setup with existing remote content is safe.
-            if ps.pair.sync_mode == "upload_only":
-                remote_paths = {rf.get("relativePath", rf.get("name", "")) for rf in remote_files}
-                remote_paths.discard("")
-                local_paths = set(local_files.keys())
-                orphan_paths = remote_paths - local_paths
-                already_deleting = {
-                    a.path for a in resolved_actions if a.action == ActionType.DELETE_REMOTE
-                }
-                orphan_actions: list[SyncAction] = []
-                for opath in orphan_paths:
-                    if opath in already_deleting:
-                        continue
-                    entry = stored_entries.get(opath)
-                    if entry and entry.remote_id:
-                        orphan_actions.append(SyncAction(
-                            ActionType.DELETE_REMOTE,
-                            opath,
-                            stored_entry=entry,
-                            reason="upload_only: locally deleted, removing from remote",
-                        ))
-                if orphan_actions:
-                    log.info(
-                        "upload_only reconcile: %d orphaned remote files to remove for %s",
-                        len(orphan_actions), pair_id,
+                # Execute
+                summary = summarise_actions([], [], conflict_source=actions)
+                if ps.executor:
+                    if not await self._may_execute(ps, resolved_actions):
+                        return
+                    failed = await ps.executor.execute_all(resolved_actions)
+                    if failed:
+                        ps.errors.extend(f"Failed: {a.path}" for a in failed)
+                    summary = summarise_actions(
+                        resolved_actions, failed, conflict_source=actions
                     )
-                    resolved_actions = resolved_actions + orphan_actions
-
-            # Execute
-            summary = summarise_actions([], [], conflict_source=actions)
-            if ps.executor:
-                if not await self._may_execute(ps, resolved_actions):
-                    return
-                failed = await ps.executor.execute_all(resolved_actions)
-                if failed:
-                    ps.errors.extend(f"Failed: {a.path}" for a in failed)
-                summary = summarise_actions(
-                    resolved_actions, failed, conflict_source=actions
-                )
+            finally:
+                for path in held:
+                    ps.executor.release(path)  # type: ignore[union-attr]
             uploaded = summary["uploaded"]
             downloaded = summary["downloaded"]
             mkdirs = summary["mkdirs"]
@@ -724,6 +760,14 @@ class SyncEngine:
                 present = _ExactPresence(local_root)
                 all_change_dicts = []
                 for change in changes:
+                    if ps.executor and ps.executor.is_held(change.path):
+                        # The daemon is changing this path itself (a download, a
+                        # keep_both rename); what the watcher saw is its own work.
+                        log.debug("Skipping local change to %s: held by the daemon", change.path)
+                        continue
+                    exists = present(change.path)
+                    if exists is None:
+                        continue
                     change_data: dict = {
                         "path": change.path,
                         "source": "local",
@@ -733,7 +777,7 @@ class SyncEngine:
                         # trashed the remote copy of a file the user had just
                         # saved. Conversely a path gone by the time the batch
                         # runs is a deletion, whatever event last named it.
-                        "deleted": not present(change.path),
+                        "deleted": not exists,
                         "md5": None,
                         "mtime": 0,
                         "is_directory": change.is_directory,

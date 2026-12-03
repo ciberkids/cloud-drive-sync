@@ -157,6 +157,8 @@ The daemon watches each sync folder. It syncs these local changes as they happen
 - **`remote_wins` strategy:** the daemon undoes a local file rename. It deletes the renamed local copy and downloads the file again under its remote name. It does not undo a local folder rename, and the remote folder keeps its old name.
 - **Changes made while the daemon is stopped** are found by the full scan at the next start. A renamed file is moved, as above. A renamed folder is synced as a new folder, and its files are moved into it. The old, empty folder stays on the remote.
 - **No periodic rescan.** Between starts, the daemon relies on these change notifications. A change that the operating system does not report is synced at the next start.
+- **A folder renamed twice within about a second** (A to B, then B to C) is synced as a new folder C. Its files are uploaded again, and the old folder A stays on the remote.
+- **A file the daemon is writing** (a download, or a conflict copy made by `keep_both`) is ignored by the watcher during the write and for 5 seconds after it. If you edit the file in that time, the edit is synced at the next start.
 
 ## Demo Mode
 

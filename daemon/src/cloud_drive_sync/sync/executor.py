@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -48,6 +49,40 @@ class SyncExecutor:
         # In-flight action tasks, so an emergency stop can cancel them (#54).
         self._inflight: set[asyncio.Task] = set()
         self._stopped = False
+        # Local paths the daemon itself is changing (downloads, local deletes,
+        # keep_both renames). The local change loop leaves them alone: while a
+        # download replaces a file, its path can be absent but tracked, which
+        # reads exactly like a user deletion and would trash the remote copy
+        # being downloaded. Counted, because two actions can hold one path.
+        self._held: dict[str, int] = {}
+        self._held_until: dict[str, float] = {}
+
+    # A path stays held this long after the daemon's own change ends: watcher
+    # events are debounced, so the event for that change can arrive after it.
+    HOLD_GRACE = 5.0
+
+    def hold(self, path: str) -> None:
+        """Mark a local path as being changed by the daemon itself."""
+        self._held[path] = self._held.get(path, 0) + 1
+
+    def release(self, path: str) -> None:
+        count = self._held.get(path, 0) - 1
+        if count > 0:
+            self._held[path] = count
+        else:
+            self._held.pop(path, None)
+            self._held_until[path] = time.monotonic() + self.HOLD_GRACE
+
+    def is_held(self, path: str) -> bool:
+        if path in self._held:
+            return True
+        until = self._held_until.get(path)
+        if until is None:
+            return False
+        if time.monotonic() < until:
+            return True
+        del self._held_until[path]
+        return False
 
     @property
     def active_count(self) -> int:
@@ -144,6 +179,16 @@ class SyncExecutor:
 
     async def _execute_one(self, action: SyncAction) -> None:
         """Execute a single action under the semaphore."""
+        writes_locally = action.action in (ActionType.DOWNLOAD, ActionType.DELETE_LOCAL)
+        if writes_locally:
+            self.hold(action.path)
+        try:
+            await self._execute_one_held(action)
+        finally:
+            if writes_locally:
+                self.release(action.path)
+
+    async def _execute_one_held(self, action: SyncAction) -> None:
         async with self._semaphore:
             self._active_count += 1
             # Register transfer immediately so the UI can see it
