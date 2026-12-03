@@ -100,6 +100,31 @@ def summarise_actions(
     return {**counts, "errors": len(failed), "files": files}
 
 
+class _ExactPresence:
+    """Whether a relative path exists under ``root`` with exactly that name.
+
+    ``Path.exists()`` ignores case on macOS and Windows, so after a case-only
+    rename (``seed.txt`` -> ``Seed.txt``) the old name would still "exist" and
+    the rename could not be told apart from an edit. Directory listings are
+    cached for one batch.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._listings: dict[Path, set[str] | None] = {}
+
+    def __call__(self, rel: str) -> bool:
+        path = self._root / rel
+        parent = path.parent
+        if parent not in self._listings:
+            try:
+                self._listings[parent] = set(os.listdir(parent))
+            except OSError:
+                self._listings[parent] = None
+        names = self._listings[parent]
+        return names is not None and path.name in names
+
+
 @dataclass
 class PairStatus:
     """Runtime status for a single sync pair."""
@@ -696,16 +721,19 @@ class SyncEngine:
                 if not changes:
                     continue
 
+                present = _ExactPresence(local_root)
                 all_change_dicts = []
                 for change in changes:
                     change_data: dict = {
                         "path": change.path,
                         "source": "local",
-                        # Trust the disk over the event: a path that is gone by
-                        # the time the batch runs is a deletion, whatever event
-                        # last named it (a rename chain, a temp file).
-                        "deleted": change.change_type == ChangeType.DELETED
-                        or not (local_root / change.path).exists(),
+                        # Decided by the disk, never by the event type. macOS
+                        # FSEvents reports a file replaced by a rename (an atomic
+                        # save) as deleted although it exists, and trusting that
+                        # trashed the remote copy of a file the user had just
+                        # saved. Conversely a path gone by the time the batch
+                        # runs is a deletion, whatever event last named it.
+                        "deleted": not present(change.path),
                         "md5": None,
                         "mtime": 0,
                         "is_directory": change.is_directory,

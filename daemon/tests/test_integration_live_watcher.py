@@ -44,6 +44,7 @@ class Live:
     remote: Path
     client: MockDriveClient
     db: Database
+    engine: SyncEngine | None = None
     uploads: list[str] = field(default_factory=list)
     remote_deletes: list[str] = field(default_factory=list)
 
@@ -100,6 +101,7 @@ async def running(tmp_path: Path, dirs):
     ops.delete_remote = counting_delete  # type: ignore[method-assign]
 
     engine = SyncEngine(config, db, client, file_ops=ops, change_poller=MockChangePoller(client))
+    live.engine = engine
     await engine.start()
     try:
         await _until(
@@ -268,3 +270,21 @@ async def test_renaming_a_file_to_a_hidden_name_removes_it(running: Live):
     """Hidden names are outside the sync by default, so the file left it."""
     (running.local / "seed.txt").rename(running.local / ".seed.txt")
     await _until(lambda: "seed.txt" not in running.live_files(), "the file stayed on the remote")
+
+
+async def test_a_deletion_event_for_a_file_that_still_exists_is_an_edit(running: Live):
+    """What macOS FSEvents reports for an atomic save: the replaced file as deleted.
+
+    Injected directly, so every platform runs it. Trusting the event type
+    trashed the remote copy of a file the user had just saved.
+    """
+    from cloud_drive_sync.local.watcher import ChangeType, LocalChange
+
+    before = running.id_of("seed.txt")
+    (running.local / "seed.txt").write_text("saved on macOS")
+    watcher = running.engine._pairs["pair_0"].watcher  # type: ignore[union-attr]
+    await watcher.changes.put(LocalChange(ChangeType.DELETED, "seed.txt"))
+    await _until(lambda: _read(running.remote / "seed.txt") == "saved on macOS", "the save never reached the remote")
+    await asyncio.sleep(QUIET)
+    assert running.remote_deletes == [], "a file that exists was deleted on the remote"
+    assert running.id_of("seed.txt") == before
