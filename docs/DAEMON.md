@@ -1246,7 +1246,7 @@ For full architectural details, see the [[Architecture]] page.
 | google-api-python-client | >=2.100.0 | Google Drive API v3 |
 | google-auth-oauthlib | >=1.1.0 | OAuth2 flow |
 | google-auth-httplib2 | >=0.2.0 | HTTP transport for Google auth |
-| watchdog | >=4.0.0,<8 | Filesystem event monitoring (capped at the next major: 7.0 changed which events reach the handler) |
+| watchdog | >=4.0.0,!=7.0.*,!=7.1.0,<8 | Filesystem event monitoring. 7.0.x and 7.1.0 are excluded: on Windows their event reader never returns while the watched tree keeps changing. The next major is excluded until it is checked, because 7.0 changed which events reach the handler. |
 | aiosqlite | >=0.19.0 | Async SQLite |
 | aiofiles | >=23.2.0 | Async file I/O |
 | tomli-w | >=1.0.0 | TOML writing |
