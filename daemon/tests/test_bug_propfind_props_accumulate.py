@@ -249,7 +249,7 @@ def test_guard_strips_duplicates_from_a_polluted_list(fake_nc):
 
 
 def test_apply_is_a_no_op_without_nc_py_api(monkeypatch):
-    """``pyproject.toml`` pins only ``nc-py-api>=0.17.0``; import must never fail."""
+    """``pyproject.toml`` allows a wide range of ``nc-py-api``; import must never fail."""
     for name in ("nc_py_api", "nc_py_api.files", "nc_py_api.files._files"):
         monkeypatch.setitem(sys.modules, name, None)
     monkeypatch.setattr(nc_patch, "_applied", False)

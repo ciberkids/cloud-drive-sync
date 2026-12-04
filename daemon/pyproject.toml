@@ -25,7 +25,10 @@ dependencies = [
 [project.optional-dependencies]
 dropbox = ["dropbox>=12.0.0"]
 onedrive = ["azure-identity>=1.15.0", "httpx>=0.25.0"]
-nextcloud = ["nc-py-api>=0.17.0", "httpx>=0.25.0"]
+# Bounded below the release that drops the sync Nextcloud class the provider
+# uses: 0.31.0 still has it but warns it is going (#103). Raise the bound only
+# after the provider moves to AsyncNextcloud, or after self-check passes on it.
+nextcloud = ["nc-py-api>=0.17.0,<0.32", "httpx>=0.25.0"]
 box = ["box-sdk-gen>=1.0.0"]
 # Bounded to one major on purpose. mcp 2.0.0 replaced the decorator handler API
 # with constructor callbacks, so an unbounded >= let CI float onto a breaking

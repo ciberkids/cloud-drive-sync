@@ -1375,6 +1375,18 @@ For full architectural details, see the [[Architecture]] page.
 | click | >=8.1.0 | CLI framework |
 | cryptography | >=41.0.0 | Credential encryption |
 
+### Optional extras
+
+Each provider other than Google Drive, and the MCP server, is an extra. The Docker image and the packaged builds include all of them. See `cloud-drive-sync-daemon self-check` in [CLI](CLI).
+
+| Extra | Packages | Note |
+|---|---|---|
+| `dropbox` | dropbox >=12.0.0 | |
+| `onedrive` | azure-identity >=1.15.0, httpx >=0.25.0 | |
+| `nextcloud` | nc-py-api >=0.17.0,<0.32, httpx >=0.25.0 | The bound stays below the release that removes the sync `Nextcloud` class, which the provider uses (#103). |
+| `box` | box-sdk-gen >=1.0.0 | |
+| `mcp` | mcp >=2,<3, uvicorn >=0.30.0 | mcp 2.0 changed its handler API, so the next major is excluded until it is checked. |
+
 ### Dev Dependencies
 
 | Package | Version | Purpose |

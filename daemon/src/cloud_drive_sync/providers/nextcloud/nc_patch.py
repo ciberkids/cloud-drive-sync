@@ -148,7 +148,7 @@ def _guard_async_listdir(files_api: type) -> None:
 def apply() -> None:
     """Correct the nc-py-api PROPFIND property handling. Idempotent.
 
-    ``pyproject.toml`` pins ``nc-py-api>=0.17.0`` with no upper bound, and this
+    ``pyproject.toml`` pins ``nc-py-api>=0.17.0,<0.32`` (#103), and this
     reaches into private upstream shape, so every step degrades independently:
     a rename in some future release must cost us that one step, never the whole
     Nextcloud provider.
