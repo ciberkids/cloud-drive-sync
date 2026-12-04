@@ -74,11 +74,49 @@ export function AccountManager() {
 
   const CREDENTIAL_PROVIDERS = new Set(["nextcloud"]);
 
+  // OneDrive: the client ID of the user's own Azure app registration (#81). Empty
+  // is allowed: the daemon then uses CDS_ONEDRIVE_CLIENT_ID from its environment,
+  // and says so when that is empty too.
+  const [odClientId, setOdClientId] = useState("");
+  // A device-code sign-in in progress: the link and code to show, and the state
+  // to poll with. The daemon waits for the approval; the page only asks how it went.
+  const [deviceCode, setDeviceCode] = useState<{
+    uri: string;
+    code: string;
+    state: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!deviceCode) return;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const status = await ipc.getAuthStatus(deviceCode.state);
+        if (stopped || status.status === "pending") return;
+        setDeviceCode(null);
+        if (status.status === "ok") {
+          setAuthMessage(`Account added: ${status.email || "OneDrive"}`);
+          await refreshAccounts();
+        } else {
+          setAuthMessage(`Failed: ${status.message || "the sign-in did not complete"}`);
+        }
+      } catch {
+        // The daemon may be restarting; the next poll tries again.
+      }
+    };
+    const timer = window.setInterval(poll, 3000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [deviceCode, refreshAccounts]);
+
   const handleAddAccount = async () => {
     setAuthInProgress(true);
     setAuthMessage(null);
     setAuthUrl(null);
     setAuthCode("");
+    setDeviceCode(null);
 
     // For credential-based providers, validate form fields before sending
     if (CREDENTIAL_PROVIDERS.has(selectedProvider)) {
@@ -89,8 +127,10 @@ export function AccountManager() {
       }
     }
 
-    const extra = CREDENTIAL_PROVIDERS.has(selectedProvider)
+    const extra: Record<string, string> | undefined = CREDENTIAL_PROVIDERS.has(selectedProvider)
       ? { server_url: ncServerUrl.trim().replace(/\/$/, ""), username: ncUsername.trim(), app_password: ncAppPassword.trim() }
+      : selectedProvider === "onedrive" && odClientId.trim()
+      ? { client_id: odClientId.trim() }
       : undefined;
 
     try {
@@ -100,7 +140,19 @@ export function AccountManager() {
         auth_url?: string;
         provider?: string;
         state?: string;
+        verification_uri?: string;
+        user_code?: string;
       } | null;
+      if (result && result.status === "device_code" && result.state) {
+        // OneDrive: show the link and the code; the daemon waits for the approval.
+        setDeviceCode({
+          uri: result.verification_uri || "",
+          code: result.user_code || "",
+          state: result.state,
+        });
+        setAuthInProgress(false);
+        return;
+      }
       if (result && result.status === "auth_url" && result.auth_url) {
         // Two-step flow: show auth URL and code input
         setAuthUrl(result.auth_url);
@@ -285,16 +337,51 @@ export function AccountManager() {
           ))}
         </select>
 
+        {selectedProvider === "onedrive" && (
+          <input
+            type="text"
+            className="input"
+            placeholder="Client ID (Application ID of your Azure app)"
+            value={odClientId}
+            onChange={(e) => setOdClientId(e.target.value)}
+            disabled={authInProgress || deviceCode !== null}
+            spellCheck={false}
+            style={{ fontFamily: "monospace", fontSize: "12px", minWidth: "300px" }}
+          />
+        )}
+
         {!CREDENTIAL_PROVIDERS.has(selectedProvider) && (
           <button
             onClick={handleAddAccount}
-            disabled={authInProgress || selectedProvider === "proton"}
+            disabled={authInProgress || selectedProvider === "proton" || deviceCode !== null}
             className="btn btn-primary"
           >
             {authInProgress ? "Waiting for browser..." : "Add Account"}
           </button>
         )}
       </div>
+
+      {deviceCode && (
+        <div className="auth-message" style={{ lineHeight: 1.8 }}>
+          <strong>Step 1:</strong> Open{" "}
+          <a href={deviceCode.uri} target="_blank" rel="noopener noreferrer">
+            {deviceCode.uri}
+          </a>{" "}
+          on any device.
+          <br />
+          <strong>Step 2:</strong> Enter this code:{" "}
+          <code style={{ background: "var(--bg-primary)", padding: "2px 8px", borderRadius: "4px", fontSize: "16px", letterSpacing: "1px" }}>
+            {deviceCode.code}
+          </code>
+          <br />
+          <strong>Step 3:</strong> Sign in to Microsoft and approve the access.
+          <br />
+          <span style={{ color: "var(--text-secondary)", fontSize: "12px" }}>
+            Waiting for the approval. This page shows the account when it arrives.
+            The code is valid for 15 minutes.
+          </span>
+        </div>
+      )}
 
       {CREDENTIAL_PROVIDERS.has(selectedProvider) && (
         <div className="nextcloud-creds-form">

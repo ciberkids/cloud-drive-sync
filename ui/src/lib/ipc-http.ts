@@ -7,6 +7,7 @@
 import type {
   Account,
   AuthSession,
+  AuthStatus,
   DaemonStatus,
   SyncPair,
   ConflictRecord,
@@ -237,6 +238,11 @@ export async function addAccount(provider?: string, extra?: Record<string, strin
 
 export async function exchangeAuthCode(provider: string, code: string, state?: string): Promise<unknown> {
   return post("accounts/auth-code", { provider, code, state });
+}
+
+// A background sign-in (OneDrive device code): pending, ok, error or cancelled.
+export async function getAuthStatus(state: string): Promise<AuthStatus> {
+  return get<AuthStatus>(`accounts/auth-status?state=${encodeURIComponent(state)}`);
 }
 
 export async function removeAccount(email: string, provider?: string): Promise<void> {

@@ -30,6 +30,7 @@ class RequestHandler:
         self._config = config
         self._auth_callback = None
         self._exchange_code_callback = None
+        self._auth_status_callback = None
         self._shutdown_callback = None
         self._db = None
         self._drive_client = None
@@ -73,6 +74,7 @@ class RequestHandler:
             "get_file_status": self._get_file_status,
             "set_account_max_transfers": self._set_account_max_transfers,
             "exchange_auth_code": self._exchange_auth_code,
+            "get_auth_status": self._get_auth_status,
             "shutdown": self._shutdown,
             "list_local_dirs": self._list_local_dirs,
             "mkdir_local": self._mkdir_local,
@@ -106,6 +108,10 @@ class RequestHandler:
     def set_exchange_code_callback(self, callback) -> None:
         """Set a callback for exchanging an auth code (two-step flow)."""
         self._exchange_code_callback = callback
+
+    def set_auth_status_callback(self, callback) -> None:
+        """Set a callback that reports a background sign-in (OneDrive device code)."""
+        self._auth_status_callback = callback
 
     def set_shutdown_callback(self, callback) -> None:
         """Set a callback for shutting down the daemon."""
@@ -1279,7 +1285,10 @@ class RequestHandler:
         headless = params.get("headless", False)
         # Collect any provider-specific credentials passed directly (e.g. Nextcloud
         # server_url / username / app_password) so non-OAuth providers don't need a TTY.
-        extra_keys = {"server_url", "username", "app_password", "ca_bundle", "server", "token"}
+        # client_id: the OneDrive app registration's client ID (#81).
+        extra_keys = {
+            "server_url", "username", "app_password", "ca_bundle", "server", "token", "client_id",
+        }
         extra = {k: v for k, v in params.items() if k in extra_keys and v}
         if self._auth_callback:
             import asyncio
@@ -1788,6 +1797,19 @@ class RequestHandler:
             except Exception as exc:
                 return {"status": "error", "message": str(exc)}
         return {"status": "no_auth_callback"}
+
+    async def _get_auth_status(self, params: dict) -> dict:
+        """How a background sign-in is going: pending, ok, error or cancelled.
+
+        ``state`` is the value ``add_account`` returned with ``device_code``. The
+        CLI and the UI poll this while the user approves on another device (#81).
+        """
+        state = (params or {}).get("state")
+        if not state or not isinstance(state, str):
+            raise TypeError("state is required: send the state that add_account returned")
+        if self._auth_status_callback is None:
+            return {"status": "error", "message": "This daemon runs no background sign-ins."}
+        return self._auth_status_callback(state)
 
     async def _shutdown(self, params: dict) -> dict:
         """Gracefully shut down the daemon."""

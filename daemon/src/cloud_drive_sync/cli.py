@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 
@@ -348,6 +349,37 @@ def account():
 #: Options that only mean something for ``--provider nextcloud``.
 _NEXTCLOUD_OPTIONS = ("server_url", "username", "app_password", "ca_bundle")
 
+#: How often ``account add`` asks the daemon whether a device-code sign-in is done.
+_AUTH_POLL_SECONDS = 3
+
+
+def _wait_for_device_code(result: dict) -> None:
+    """Show the link and the code, then wait for the daemon to finish (#81).
+
+    The daemon waits for the approval itself; this only polls its status. The
+    code used to go to the daemon's stdout and log only, which a user of the CLI
+    or the UI never sees.
+    """
+    click.echo("\nTo sign in, open this address on any device:\n")
+    click.echo(f"  {result.get('verification_uri', '')}\n")
+    click.echo(f"Enter this code: {result.get('user_code', '')}\n")
+    click.echo("Waiting for you to approve the sign-in. Press Ctrl+C to stop waiting.")
+    state = result.get("state", "")
+    deadline = float(result.get("expires_at") or time.time() + 900) + 60
+    while True:
+        status = _run_client_call("get_auth_status", {"state": state}) or {}
+        outcome = status.get("status")
+        if outcome == "ok":
+            click.echo(f"Account added: {status.get('email', 'unknown')}")
+            return
+        if outcome != "pending":
+            click.echo(f"Failed: {status.get('message', 'the sign-in did not complete')}", err=True)
+            sys.exit(1)
+        if time.time() > deadline:
+            click.echo("Failed: the code expired before the sign-in was approved.", err=True)
+            sys.exit(1)
+        time.sleep(_AUTH_POLL_SECONDS)
+
 
 def _nextcloud_credentials(server_url: str | None, username: str | None, app_password: str | None) -> dict:
     """Ask for whatever Nextcloud credential was not given as an option.
@@ -396,6 +428,14 @@ def _nextcloud_credentials(server_url: str | None, username: str | None, app_pas
     help="Nextcloud only: a PEM file with the certificate to trust, for a self-signed "
          "or private-CA server. The account then trusts only this file.",
 )
+@click.option(
+    "--client-id",
+    default=None,
+    envvar="CDS_ONEDRIVE_CLIENT_ID",
+    show_envvar=True,
+    help="OneDrive only: the Application (client) ID of your Azure app registration. "
+         "Without it, the daemon uses CDS_ONEDRIVE_CLIENT_ID from its own environment.",
+)
 def account_add(
     provider: str,
     headless: bool,
@@ -403,9 +443,20 @@ def account_add(
     username: str | None,
     app_password: str | None,
     ca_bundle: str | None,
+    client_id: str | None,
 ):
     """Add a new cloud account."""
+    ctx = click.get_current_context()
+    # Only options typed on the command line are refused. An environment
+    # variable may be set for other reasons, and must not stop another provider.
+    if provider != "onedrive" and (
+        ctx.get_parameter_source("client_id") is click.core.ParameterSource.COMMANDLINE
+    ):
+        raise click.UsageError("--client-id applies only to --provider onedrive.")
+
     params: dict = {"provider": provider, "headless": headless}
+    if provider == "onedrive" and client_id:
+        params["client_id"] = client_id.strip()
     if provider == "nextcloud":
         params.update(_nextcloud_credentials(server_url, username, app_password))
         if ca_bundle:
@@ -418,7 +469,6 @@ def account_add(
         # Only options typed on the command line are refused. The password's
         # environment variable may be set for other reasons, and must not stop a
         # Google or Dropbox account from being added.
-        ctx = click.get_current_context()
         given = [
             "--" + name.replace("_", "-")
             for name in _NEXTCLOUD_OPTIONS
@@ -451,6 +501,8 @@ def account_add(
                 sys.exit(1)
             else:
                 click.echo("Account added.")
+        elif isinstance(result, dict) and result.get("status") == "device_code":
+            _wait_for_device_code(result)
         elif isinstance(result, dict) and result.get("status") == "ok":
             email = result.get("email", "unknown")
             click.echo(f"Account added: {email}")

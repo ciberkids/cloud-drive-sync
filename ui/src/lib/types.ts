@@ -156,3 +156,14 @@ export interface AuthSession {
   authenticated: boolean;
   username: string | null;
 }
+
+/**
+ * How a background sign-in is going (`get_auth_status`). A OneDrive device-code
+ * sign-in answers `add_account` at once with a link and a code, and finishes when
+ * the user approves on another device (#81).
+ */
+export interface AuthStatus {
+  status: "pending" | "ok" | "error" | "cancelled";
+  email?: string;
+  message?: string;
+}

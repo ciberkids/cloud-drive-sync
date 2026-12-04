@@ -423,6 +423,24 @@ pub async fn exchange_auth_code(
         .await
 }
 
+/// The daemon's `get_auth_status` params: how a background sign-in is going.
+/// A OneDrive device code answers `add_account` at once and finishes when the
+/// user approves on another device; the UI polls this (#81).
+pub fn auth_status_params(state: String) -> Value {
+    json!({ "state": state })
+}
+
+#[tauri::command]
+pub async fn get_auth_status(
+    bridge: State<'_, BridgeState>,
+    state: String,
+) -> Result<Value, String> {
+    let bridge = bridge.0.lock().await;
+    bridge
+        .call("get_auth_status", Some(auth_status_params(state)))
+        .await
+}
+
 #[tauri::command]
 pub async fn remove_account(
     bridge: State<'_, BridgeState>,
@@ -1035,6 +1053,21 @@ mod tests {
                 "state": "s-123"
             })
         );
+    }
+
+    #[test]
+    fn add_account_forwards_the_onedrive_client_id() {
+        let params = add_account_params(request_from_ui(json!({
+            "provider": "onedrive",
+            "headless": true,
+            "client_id": "11111111-2222-3333-4444-555555555555"
+        })));
+        assert_eq!(params["client_id"], "11111111-2222-3333-4444-555555555555");
+    }
+
+    #[test]
+    fn auth_status_params_carry_the_state() {
+        assert_eq!(auth_status_params("s-1".to_string()), json!({ "state": "s-1" }));
     }
 
     #[test]

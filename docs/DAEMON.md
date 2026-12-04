@@ -551,6 +551,7 @@ Treat a reachable port as equivalent to filesystem access to everything the daem
 | POST | `/api/accounts` | Add a new account (OAuth or Nextcloud credentials) |
 | POST | `/api/accounts/auth-code` | Exchange OAuth authorization code. Body `{state, code}`: `state` is the value that `POST /api/accounts` returned |
 | GET | `/api/accounts/oauth-callback` | OAuth redirect callback handler. Refuses a request whose `state` is not the state of a waiting sign-in |
+| GET | `/api/accounts/auth-status?state=S` | How a OneDrive device-code sign-in goes: `pending`, `ok`, `error` or `cancelled` |
 | DELETE | `/api/accounts/{email}` | Remove an account |
 | PUT | `/api/accounts/{email}/max-transfers` | Set per-account max concurrent transfers |
 

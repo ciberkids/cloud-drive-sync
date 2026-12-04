@@ -47,6 +47,17 @@ class PendingSignIn:
     #: (Dropbox shows the code on its own page), which the callback must refuse.
     redirect: bool = False
     created: float = field(default_factory=time.monotonic)
+    #: ``"code"``: finished by a pasted code or the OAuth callback.
+    #: ``"device_code"``: finished by a background wait (OneDrive), and polled.
+    kind: str = "code"
+    #: For a device code: the outcome, None while the wait runs.
+    result: dict | None = None
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    thread: threading.Thread | None = None
+
+    def status(self) -> dict:
+        """What ``get_auth_status`` answers for this sign-in."""
+        return self.result if self.result is not None else {"status": "pending"}
 
 
 class PendingSignIns:
@@ -69,6 +80,7 @@ class PendingSignIns:
         *,
         state: str | None = None,
         redirect: bool = False,
+        kind: str = "code",
     ) -> PendingSignIn:
         """Hold a new sign-in. ``state`` is generated when not given."""
         entry = PendingSignIn(
@@ -77,6 +89,7 @@ class PendingSignIns:
             flow=flow,
             redirect=redirect,
             created=self._clock(),
+            kind=kind,
         )
         with self._lock:
             self._expire()
@@ -94,6 +107,19 @@ class PendingSignIns:
         with self._lock:
             self._expire()
             return self._entries.pop(state, None)
+
+    def peek(self, state: str) -> PendingSignIn | None:
+        """The sign-in for ``state``, left in place. For polling its status."""
+        if not isinstance(state, str) or not state:
+            return None
+        with self._lock:
+            self._expire()
+            return self._entries.get(state)
+
+    def entries(self) -> list[PendingSignIn]:
+        """A snapshot of every sign-in still held."""
+        with self._lock:
+            return list(self._entries.values())
 
     def release(self, entry: PendingSignIn) -> None:
         """Put a claimed sign-in back, so the user can try the second step again."""

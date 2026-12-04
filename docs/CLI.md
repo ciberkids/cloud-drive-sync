@@ -17,6 +17,7 @@ Daemon:
 Accounts:
   account add [--provider P]       Add a new cloud account
   account add --provider nextcloud [--server-url U] [--username N] [--app-password P] [--ca-bundle F]
+  account add --provider onedrive [--client-id ID]
   account remove <email>           Remove an account
   account list                     List all accounts
 
@@ -168,8 +169,8 @@ cloud-drive-sync account add
 # Add a Dropbox account
 cloud-drive-sync account add --provider dropbox
 
-# Add a OneDrive account
-cloud-drive-sync account add --provider onedrive
+# Add a OneDrive account, with the client ID of your Azure app registration
+cloud-drive-sync account add --provider onedrive --client-id 11111111-2222-3333-4444-555555555555
 
 # Add a Nextcloud account
 cloud-drive-sync account add --provider nextcloud
@@ -196,17 +197,19 @@ cloud-drive-sync account add --provider nextcloud \
 | `--username` | asked | Nextcloud only. The login name. |
 | `--app-password` | asked, hidden | Nextcloud only. The app password. You can also set it in `CDS_NEXTCLOUD_APP_PASSWORD`, in the shell where you type the command. |
 | `--ca-bundle` | none | Nextcloud only. A PEM file with the certificate to trust for a self-signed or private-CA server. The daemon then trusts only this file for the account. Refer to [Provider Setup](Provider-Setup#self-signed-or-private-ca-server). |
+| `--client-id` | `CDS_ONEDRIVE_CLIENT_ID` | OneDrive only. The Application (client) ID of your Azure app registration. Without it, the command sends the value of `CDS_ONEDRIVE_CLIENT_ID` from your shell. If neither has a value, the daemon uses `CDS_ONEDRIVE_CLIENT_ID` from its own environment. Refer to [Provider Setup](Provider-Setup#give-the-client-id-to-the-daemon). |
 
-The Nextcloud options are refused for the other providers.
+The Nextcloud options are refused for the other providers. `--client-id` is refused for the providers other than OneDrive.
 
 > **CAUTION:** Other users of the machine can see a password that you give with `--app-password`, because it is in the process list. In a script, set `CDS_NEXTCLOUD_APP_PASSWORD` instead. At the prompt, the password is not shown.
 
 **What happens:**
 
-1. For OAuth providers (Google, Dropbox, OneDrive, Box): opens your browser for sign-in
-2. For Nextcloud: the command asks for each value that you did not give as an option (server URL, username, app password). It sends them to the daemon. The daemon does not need a terminal for this
-3. Credentials are encrypted at rest and stored per-account, readable only by your user (`0600`). A file written by an older version is upgraded to encrypted storage the first time it is read
-4. The account appears in `account list` and can be assigned to sync pairs
+1. For OAuth providers (Google, Dropbox, Box): opens your browser for sign-in, or shows the URL to open
+2. For OneDrive: the command shows a verification URL and a code. Open the URL on any device, type the code and approve. The command waits, and shows the account when the approval arrives. The code is valid for 15 minutes
+3. For Nextcloud: the command asks for each value that you did not give as an option (server URL, username, app password). It sends them to the daemon. The daemon does not need a terminal for this
+4. Credentials are encrypted at rest and stored per-account, readable only by your user (`0600`). A file written by an older version is upgraded to encrypted storage the first time it is read
+5. The account appears in `account list` and can be assigned to sync pairs
 
 **Docker usage:** When running in a container, use `docker exec` with `--headless`:
 

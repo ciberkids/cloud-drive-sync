@@ -13,7 +13,7 @@ The methods below are the daemon's single backend. Two other front-ends dispatch
 | HTTP REST | `POST/GET http://localhost:8080/api/*` — see [HTTP Server](Daemon#http-server-web-ui--rest-api) |
 | MCP | tools over `http://localhost:8081/mcp` — see [MCP Server](Daemon#mcp-server-for-ai-assistants) |
 
-MCP exposes a curated subset under different tool names (`list_sync_pairs` maps to `get_sync_pairs`), is read-only unless `--mcp-allow-writes` is set, and never exposes `shutdown`, `start_auth`, `exchange_auth_code`, `get_proxy`, `set_proxy`, `list_local_dirs`, `mkdir_local`, `get_webhooks`, `set_webhooks` or `test_webhook`.
+MCP exposes a curated subset under different tool names (`list_sync_pairs` maps to `get_sync_pairs`), is read-only unless `--mcp-allow-writes` is set, and never exposes `shutdown`, `start_auth`, `exchange_auth_code`, `get_auth_status`, `get_proxy`, `set_proxy`, `list_local_dirs`, `mkdir_local`, `get_webhooks`, `set_webhooks` or `test_webhook`.
 
 Two of those exclusions are worth explaining, because they are read methods rather than writes. `get_proxy` is excluded because a proxy URL can embed credentials (`http://user:pass@host`), and `get_webhooks` is excluded for the same reason: a webhook URL can carry a token in its path or query string, and a target's free-form `headers` table can hold an API key under any name. `get_resolved_webhooks` **is** exposed, because it reduces each endpoint to scheme and host and returns no headers — enough for an assistant to explain why a delivery is failing, and not enough to leak a credential.
 
@@ -590,6 +590,7 @@ Start the sign-in for a cloud account.
 | `provider` | string | `gdrive` (default), `dropbox`, `onedrive`, `nextcloud` or `box` |
 | `headless` | bool | `true` for the flow that needs no browser on the daemon machine |
 | `server_url`, `username`, `app_password`, `ca_bundle` | string | Nextcloud only |
+| `client_id` | string | OneDrive only. The Application (client) ID of the Azure app registration. Without it, the daemon uses `CDS_ONEDRIVE_CLIENT_ID` from its environment. If neither has a value, the answer is an error, and the daemon calls nothing |
 
 **Response**: one of these.
 
@@ -597,9 +598,10 @@ Start the sign-in for a cloud account.
 |---|---|---|
 | `"ok"` | `email` | The account is added |
 | `"auth_url"` | `auth_url`, `provider`, `state` | The user must open `auth_url`. Then send the code with `exchange_auth_code` and this `state` |
+| `"device_code"` | `verification_uri`, `user_code`, `expires_at`, `message`, `provider`, `state` | OneDrive. The user must open `verification_uri` and type `user_code`. The daemon waits for the approval in the background. Poll `get_auth_status` with this `state` |
 | `"error"` | `message` | The sign-in failed |
 
-`state` is a random value for this sign-in only. The daemon keeps the sign-in for 20 minutes, or until its code is exchanged.
+`state` is a random value for this sign-in only. The daemon keeps the sign-in for 20 minutes, or until its code is exchanged. `expires_at` is a Unix time in seconds; a device code is valid for 15 minutes.
 
 ---
 
@@ -625,6 +627,27 @@ The daemon finds the sign-in by `state`. It takes the provider from the sign-in,
 A paste without a code does not end the sign-in. You can paste again with the same `state`.
 
 > **NOTE:** Up to v2.7.2, this method took `{provider, code}` and no `state`. A request without `state` now gets an error.
+
+A device-code sign-in (OneDrive) has no code to send. This method refuses its `state`.
+
+---
+
+### `get_auth_status`
+
+Report how a device-code sign-in goes. The CLI and the UI poll this method after `add_account` answers `"device_code"`.
+
+**Params**: `{"state": str}`, the `state` that `add_account` returned. **Required.**
+
+**Response**:
+
+| `status` | Other fields | Meaning |
+|---|---|---|
+| `"pending"` | — | The daemon waits for the user's approval |
+| `"ok"` | `email` | The account is added |
+| `"error"` | `message` | The sign-in failed, for example because the code expired. Also the answer for an unknown `state` |
+| `"cancelled"` | `message` | The daemon stopped before the approval arrived. It saved nothing |
+
+HTTP: `GET /api/accounts/auth-status?state=<state>`.
 
 ---
 
@@ -922,7 +945,8 @@ The Tauri React frontend calls these commands via `invoke()`. The Rust backend p
 | `get_activity_log` | `limit: number`, `offset: number` | `LogEntry[]` | Fetch activity log entries |
 | `get_conflicts` | — | `ConflictRecord[]` | Get unresolved conflicts |
 | `start_auth` | — | `unknown` | Start OAuth flow |
-| `add_account` | `request: {provider, headless?, server_url?, username?, app_password?, ca_bundle?}` | `unknown` | Add an account. The keys in `request` are the same as in the body of `POST /api/accounts` |
+| `add_account` | `request: {provider, headless?, server_url?, username?, app_password?, ca_bundle?, client_id?}` | `unknown` | Add an account. The keys in `request` are the same as in the body of `POST /api/accounts` |
+| `get_auth_status` | `state: string` | `{status, email?, message?}` | How a device-code sign-in goes. Poll it after `add_account` answers `device_code` |
 | `exchange_auth_code` | `provider: string`, `code: string`, `state: string` | `unknown` | Send the pasted redirect URL or code, with the `state` that `add_account` returned. This is the second step of a sign-in that returned `auth_url` |
 | `logout` | — | — | Clear credentials |
 | `connect_daemon` | — | — | Reconnect to daemon socket |

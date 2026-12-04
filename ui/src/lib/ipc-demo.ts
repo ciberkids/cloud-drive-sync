@@ -6,6 +6,7 @@
 import type {
   Account,
   AuthSession,
+  AuthStatus,
   DaemonStatus,
   SyncPair,
   ConflictRecord,
@@ -182,6 +183,7 @@ export async function setSyncMode() {}
 export async function setIgnoreHidden() {}
 export async function setIgnorePatterns() {}
 export async function addAccount() { return { status: "ok" }; }
+export async function getAuthStatus(): Promise<AuthStatus> { return { status: "ok", email: "demo@outlook.com" }; }
 export async function removeAccount() {}
 export async function listAccounts(): Promise<Account[]> { return DEMO_ACCOUNTS; }
 export async function setNotificationPrefs() { return { notify_sync_complete: true, notify_conflicts: true, notify_errors: true }; }

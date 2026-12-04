@@ -33,6 +33,7 @@ NEVER_EXPOSED: dict[str, str] = {
     "shutdown": "stopping the daemon is never a useful agent action",
     "start_auth": "interactive OAuth flow; the browser step cannot be a tool call",
     "exchange_auth_code": "takes a live OAuth authorization code — a secret",
+    "get_auth_status": "polls a sign-in that a person started elsewhere; no agent value",
     "logout": "legacy single-account credential wipe; remove_account supersedes it",
     "get_proxy": "proxy URLs can embed credentials (http://user:pass@host)",
     "set_proxy": "would let an agent route all traffic through a host it chose",

@@ -7,6 +7,7 @@ import contextlib
 import os
 import signal
 import sys
+import threading
 from pathlib import Path
 
 from cloud_drive_sync.auth.pending import PendingSignIns
@@ -321,6 +322,7 @@ class Daemon:
             handler = RequestHandler(self._engine, self._config)
             handler.set_auth_callback(self._do_auth)
             handler.set_exchange_code_callback(self._exchange_auth_code)
+            handler.set_auth_status_callback(self._auth_status)
             handler.set_shutdown_callback(lambda: self._shutdown_event.set())
             handler.set_db(self._db)
             self._handler = handler
@@ -406,6 +408,10 @@ class Daemon:
     async def _shutdown(self) -> None:
         """Gracefully shut down all components."""
         log.info("Shutting down...")
+
+        # First, so a sign-in approved during shutdown adds nothing (#81).
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(self._cancel_sign_ins)
 
         if self._webhook_delivery is not None:
             # First, so nothing queues more work while the engine winds down. Does not
@@ -494,6 +500,11 @@ class Daemon:
             entry = get_provider(provider)
             auth_provider = entry.auth_cls()
 
+            # A device-code provider (OneDrive) answers at once with the code and
+            # waits for the approval in the background (#81).
+            if hasattr(auth_provider, "begin_device_code"):
+                return self._start_device_code(provider, auth_provider, extra)
+
             # Run the provider-specific auth flow.
             # extra carries pre-supplied credentials for non-OAuth providers (e.g. Nextcloud
             # server_url/username/app_password) so no TTY prompt is needed.
@@ -523,6 +534,80 @@ class Daemon:
             log.error("Authentication failed: %s", exc)
             self._log_auth_event("auth", f"Authentication failed: {exc}", "error")
             return {"status": "error", "message": str(exc)}
+
+    def _start_device_code(self, provider: str, auth_provider, extra: dict | None) -> dict:
+        """Give the caller the link and the code now; wait for the approval apart.
+
+        The code used to go only to the daemon's stdout and log, and the request
+        blocked until the code expired, so the CLI and the UI never showed it
+        (#81). The wait runs in a daemon thread, not the default executor: that
+        one is joined at exit, and a 15-minute wait would hold up shutdown.
+        """
+        signin = auth_provider.begin_device_code((extra or {}).get("client_id"))
+        pending = self._pending.add(provider, signin, kind="device_code")
+        thread = threading.Thread(
+            target=self._finish_device_code,
+            args=(pending, auth_provider),
+            name=f"onedrive-sign-in-{pending.state[:8]}",
+            daemon=True,
+        )
+        pending.thread = thread
+        thread.start()
+        log.info("Waiting for the %s sign-in at %s", provider, signin.verification_uri)
+        return {
+            "status": "device_code",
+            "provider": provider,
+            "state": pending.state,
+            "verification_uri": signin.verification_uri,
+            "user_code": signin.user_code,
+            "expires_at": signin.expires_at,
+            "message": signin.message,
+        }
+
+    def _finish_device_code(self, pending, auth_provider) -> None:
+        """The background half: wait, then add the account unless cancelled."""
+        cancelled = {"status": "cancelled", "message": "The sign-in was cancelled."}
+        try:
+            creds = auth_provider.finish_device_code(pending.flow)
+            if pending.cancelled.is_set():
+                # Checked before anything is saved: a shutdown wins over an
+                # approval that arrives at the same moment.
+                result = cancelled
+            else:
+                result = self._complete_sign_in(pending.provider, auth_provider, creds)
+        except Exception as exc:
+            if pending.cancelled.is_set():
+                result = cancelled
+            else:
+                log.error("Authentication failed: %s", exc)
+                self._log_auth_event("auth", f"Authentication failed: {exc}", "error")
+                result = {"status": "error", "message": str(exc)}
+        if pending.result is None:
+            pending.result = result
+
+    def _auth_status(self, state: str) -> dict:
+        """``get_auth_status``: how the background sign-in for ``state`` is going."""
+        pending = self._pending.peek(state)
+        if pending is None or pending.kind != "device_code":
+            return {
+                "status": "error",
+                "message": "No sign-in is waiting under this state. It expired, or it "
+                "is not from this daemon. Start the sign-in again.",
+            }
+        return pending.status()
+
+    def _cancel_sign_ins(self) -> None:
+        """Stop every background sign-in wait, and save nothing from it (#81)."""
+        waiting = [
+            e for e in self._pending.entries() if e.kind == "device_code" and e.result is None
+        ]
+        for entry in waiting:
+            entry.cancelled.set()
+            entry.flow.cancel()
+            entry.result = {"status": "cancelled", "message": "The daemon stopped."}
+        for entry in waiting:
+            if entry.thread is not None:
+                entry.thread.join(timeout=3)
 
     def _complete_sign_in(self, provider: str, auth_provider, creds) -> dict:
         """Connect, save and register an account whose sign-in just succeeded.
@@ -621,6 +706,13 @@ class Daemon:
                 "message": "No sign-in is waiting for this code. It expired, it was "
                 "already used, or the link is not from this daemon. Start the "
                 "sign-in again.",
+            }
+        if pending.kind != "code":
+            # A device code finishes on its own; there is no code to paste.
+            self._pending.release(pending)
+            return {
+                "status": "error",
+                "message": "This sign-in finishes when you approve it. Poll get_auth_status.",
             }
         if via_callback and not pending.redirect:
             # Only a provider that sends our state back in a redirect may finish

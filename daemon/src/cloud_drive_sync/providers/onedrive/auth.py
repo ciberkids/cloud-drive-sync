@@ -18,6 +18,8 @@ azure-identity's ``AuthenticationRecord.serialize()``.
 from __future__ import annotations
 
 import json
+import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -42,9 +44,15 @@ SCOPES = ["Files.ReadWrite.All", "User.Read"]
 DEFAULT_TENANT = "common"
 AUTHORITY_HOST = "login.microsoftonline.com"
 
-# Default Azure AD app registration client ID
-# Users should override this with their own app registration
+#: There is no shared app registration: every user registers their own and gives
+#: its client ID (#81). Empty on purpose.
 DEFAULT_CLIENT_ID = ""
+
+#: Read by the daemon when the request gives no client ID. The CLI reads it too,
+#: from the shell, and sends it as ``client_id``.
+CLIENT_ID_ENV = "CDS_ONEDRIVE_CLIENT_ID"
+
+_GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 # Credentials directory
 CREDS_DIR = Path.home() / ".config" / "cloud-drive-sync" / "accounts"
@@ -63,6 +71,31 @@ def _require_msal():
             "Install it with: pip install 'cloud-drive-sync[onedrive]'"
         ) from None
     return msal
+
+
+def resolve_client_id(given: str | None = None) -> str:
+    """The client ID to sign in with: the request's, else the environment's.
+
+    Raises ``ValueError`` with what to do when there is none, or when it is not
+    the GUID that Azure shows as "Application (client) ID". Called before any
+    thread or network call, so a missing ID fails at once instead of as an
+    opaque error from Microsoft (#81).
+    """
+    client_id = (given or "").strip() or os.environ.get(CLIENT_ID_ENV, "").strip()
+    client_id = client_id or DEFAULT_CLIENT_ID
+    if not client_id:
+        raise ValueError(
+            "OneDrive needs the client ID of your Azure app registration. Give it "
+            f"with --client-id, in the Client ID field, or in {CLIENT_ID_ENV} in the "
+            "daemon's environment. Refer to Provider Setup, OneDrive."
+        )
+    if not _GUID.match(client_id):
+        raise ValueError(
+            f"{client_id!r} is not a OneDrive client ID. Copy the Application (client) "
+            "ID from the overview page of your Azure app registration. It looks like "
+            "11111111-2222-3333-4444-555555555555."
+        )
+    return client_id
 
 
 def _authority(tenant: str) -> str:
@@ -206,10 +239,14 @@ class OneDriveAuth(AuthProvider):
     def __init__(self, client_id: str = "") -> None:
         self._client_id = client_id or DEFAULT_CLIENT_ID
 
-    def begin_device_code(self) -> DeviceCodeSignIn:
-        """Ask Microsoft for a device code. Returns at once, without waiting."""
+    def begin_device_code(self, client_id: str | None = None) -> DeviceCodeSignIn:
+        """Ask Microsoft for a device code. Returns at once, without waiting.
+
+        ``client_id`` overrides the one this instance was built with; with
+        neither, ``CDS_ONEDRIVE_CLIENT_ID`` is used.
+        """
+        client_id = resolve_client_id(client_id or self._client_id)
         msal = _require_msal()
-        client_id = self._client_id
         tenant = DEFAULT_TENANT
         cache = msal.SerializableTokenCache()
         app = msal.PublicClientApplication(
@@ -267,7 +304,7 @@ class OneDriveAuth(AuthProvider):
         ``headless=False`` used to run could never start (it asked for
         ``offline_access``) and listened on a port on the daemon's machine.
         """
-        signin = self.begin_device_code()
+        signin = self.begin_device_code((extra or {}).get("client_id"))
         log.info(
             "To sign in, visit %s and enter code: %s",
             signin.verification_uri,

@@ -9,7 +9,7 @@ This page tells you how to connect each cloud provider that Cloud Drive Sync sup
 | Google Drive | OAuth 2.0 (browser) | None — credentials embedded |
 | Nextcloud | App password | Generate in Nextcloud settings |
 | Dropbox | OAuth 2.0 PKCE (code paste) | None — app key embedded. Your own app is optional |
-| OneDrive | Azure AD (browser or device code) | Register app in Azure Portal |
+| OneDrive | Azure AD (device code) | Register app in Azure Portal |
 | Box | OAuth 2.0 (code paste) | Register app in Box Developer Console |
 
 > **NOTE:** Dropbox, OneDrive and Box are marked **Needs testing** in the [README](https://github.com/ciberkids/cloud-drive-sync#supported-providers). Their code is complete, but nobody has run them against a real account yet. Please [open an issue](https://github.com/ciberkids/cloud-drive-sync/issues) if something does not work.
@@ -284,6 +284,8 @@ To add the account without a browser on the daemon machine:
 
 OneDrive needs a free application registration in the Azure Portal. You do not need a paid Azure subscription. A free Microsoft account is sufficient.
 
+The daemon signs in with the device code flow. You open a Microsoft page on any device and type a short code. This flow is the same in the CLI, the web UI, the desktop app and Docker. It needs no redirect URL and no code paste.
+
 ### Register an app in Azure
 
 1. Go to [https://portal.azure.com](https://portal.azure.com) and sign in with any Microsoft account.
@@ -292,51 +294,73 @@ OneDrive needs a free application registration in the Azure Portal. You do not n
 4. Fill in:
    - **Name**: `Cloud Drive Sync` (or any name)
    - **Supported account types**: select **Accounts in any organizational directory and personal Microsoft accounts**
-   - **Redirect URI**: select **Public client/native (mobile & desktop)** from the dropdown, then type `http://localhost:8400`
+   - **Redirect URI**: leave it empty. The device code flow does not use one.
 5. Click **Register**.
 6. On the overview page, copy the **Application (client) ID**. You need it when you add the account.
-7. Go to **API permissions** in the left sidebar.
-8. Click **Add a permission** → **Microsoft Graph** → **Delegated permissions**.
-9. Search for and enable:
-   - `Files.ReadWrite.All`
-   - `User.Read`
-10. Click **Add permissions**.
-11. If you are an admin and the portal asks you, click **Grant admin consent**. Personal accounts do not need this step.
+7. Go to **Authentication** in the left sidebar.
 
-The daemon also requests `offline_access` at sign-in.
+   > **NOTE:** If you skip the next step, Microsoft refuses the device code sign-in.
+
+8. Under **Advanced settings**, set **Allow public client flows** to **Yes**. Click **Save**.
+9. Go to **API permissions** in the left sidebar.
+10. Click **Add a permission** → **Microsoft Graph** → **Delegated permissions**.
+11. Search for and enable:
+    - `Files.ReadWrite.All`
+    - `User.Read`
+12. Click **Add permissions**.
+13. If you are an admin and the portal asks you, click **Grant admin consent**. Personal accounts do not need this step.
+
+The daemon also requests `offline_access` at sign-in, so that it can refresh the token.
+
+### Give the client ID to the daemon
+
+The daemon needs the client ID from step 6. It uses the first of these sources that has a value:
+
+1. The `--client-id` option of `account add`, or the **Client ID** field on the **Accounts** page.
+2. The environment variable `CDS_ONEDRIVE_CLIENT_ID`, in the environment of the daemon.
+
+The CLI also reads `CDS_ONEDRIVE_CLIENT_ID` from the shell where you type the command, and sends it to the daemon.
+
+If no source has a client ID, the daemon refuses the sign-in at once and tells you how to give one. It also refuses a value that is not a client ID, for example the app name.
 
 ### Add the account
 
-```bash
-cloud-drive-sync account add --provider onedrive
-```
+To add the account from the CLI:
 
-Enter your **Client ID** from step 6 when prompted. The daemon always uses the device code flow, with or without `--headless`. Refer to the next section.
-
-### Headless / Device code flow
-
-For headless environments, OneDrive uses the device code flow. This flow needs no redirect URL and no code paste, so it is the easiest flow in Docker.
-
-To add the account:
-
-1. Type this command:
+1. Type this command, with your client ID:
 
    ```bash
-   cloud-drive-sync account add --provider onedrive --headless
+   cloud-drive-sync account add --provider onedrive --client-id 11111111-2222-3333-4444-555555555555
    ```
 
-2. The daemon shows a verification URL and a device code in its terminal and in its log. For example:
+2. The command shows a verification URL and a code. For example:
 
    ```
-   To sign in, visit: https://microsoft.com/devicelogin
-   Enter code: ABCD-EFGH
+   To sign in, open this address on any device:
+
+     https://microsoft.com/devicelogin
+
+   Enter this code: ABCD-EFGH
    ```
 
 3. Open the verification URL on any device.
 4. Type the code.
-5. Sign in with your Microsoft account and click **Approve**.
+5. Sign in with your Microsoft account and approve the access that the app asks for.
+6. Wait. The command finds the approval and shows `Account added:` with your address. You do not paste anything.
 
-The daemon finds the approval automatically. You do not paste anything.
+The code is valid for 15 minutes. If it expires, type the command again. If you press Ctrl+C, the command stops waiting, but the daemon still adds the account when you approve.
+
+To add the account from the web UI or the desktop app:
+
+1. Open the **Accounts** page.
+2. Select **OneDrive**.
+3. Type the client ID in the **Client ID** field. You can leave the field empty if the daemon has `CDS_ONEDRIVE_CLIENT_ID`.
+4. Click **Add Account**.
+5. The page shows a link and a code. Open the link on any device and type the code.
+6. Sign in with your Microsoft account and approve the access.
+7. Wait. The page shows the new account when the approval arrives.
+
+> **NOTE:** Up to v2.7.2, the code went only to the daemon's terminal and log, and the daemon had no way to receive a client ID ([#81](https://github.com/ciberkids/cloud-drive-sync/issues/81)).
 
 ### After a restart
 

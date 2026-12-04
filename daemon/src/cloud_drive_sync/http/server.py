@@ -490,6 +490,7 @@ class HttpServer:
         r.add_post("/api/accounts", self._add_account)
         r.add_post("/api/accounts/auth-code", self._exchange_auth_code)
         r.add_get("/api/accounts/oauth-callback", self._oauth_callback)
+        r.add_get("/api/accounts/auth-status", self._get_auth_status)
         r.add_delete("/api/accounts/{email}", self._remove_account)
         r.add_put("/api/accounts/{email}/max-transfers", self._set_account_max_transfers)
         # Sync pairs
@@ -603,6 +604,7 @@ class HttpServer:
     async def _list_accounts(self, req): return self._json(await self._rpc("list_accounts"))
     async def _add_account(self, req): return self._json(await self._rpc("add_account", await self._body(req)))
     async def _exchange_auth_code(self, req): return self._json(await self._rpc("exchange_auth_code", await self._body(req)))
+    async def _get_auth_status(self, req): return self._json(await self._rpc("get_auth_status", {"state": req.query.get("state", "")}))
     @staticmethod
     def _callback_page(title: str, detail: str, *, ok: bool, status: int = 200):
         """The page the browser shows after a provider redirects to the callback.
