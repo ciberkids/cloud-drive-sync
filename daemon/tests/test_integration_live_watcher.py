@@ -282,6 +282,17 @@ async def test_windows_reports_a_deleted_folder_as_a_file_and_only_the_new_files
     await _moved_to_final(running, folder_id)
 
 
+async def test_the_sequence_windows_ci_reported_for_two_fast_renames_is_a_move(running: Live):
+    """Measured on the Windows runner: deleted A (as a file), created B, moved B -> C."""
+    from cloud_drive_sync.local.watcher import ChangeType as T
+    from cloud_drive_sync.local.watcher import LocalChange as C
+
+    folder_id = await _inject_after_rename(running, [
+        C(T.DELETED, "folder", False), C(T.CREATED, "middle", False), C(T.MOVED, "middle", True, "final"),
+    ])
+    await _moved_to_final(running, folder_id)
+
+
 async def test_an_edit_between_a_download_and_its_hash_is_uploaded(running: Live):
     """The download read the file back after writing it. An edit landing between
     the two became the synced version, and was never uploaded (seen on macOS CI)."""

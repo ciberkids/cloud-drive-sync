@@ -1008,14 +1008,20 @@ class SyncEngine:
                     return top if (local_root / top).is_dir() else None
             return None
 
-        # The new folder may arrive only as events for the files in it.
+        # The new folder may arrive only as events for the files in it, or as a
+        # move from a name that was never tracked. Windows CI reported A -> B -> C
+        # as: deleted A, created B, moved B -> C.
         created_dirs: dict[str, LocalChange | None] = {}
         for c in changes:
-            if c.change_type != ChangeType.CREATED:
+            if c.change_type == ChangeType.CREATED:
+                path = c.path
+            elif c.change_type == ChangeType.MOVED and c.dest_path and c.path not in stored_entries:
+                path = c.dest_path
+            else:
                 continue
-            top = new_folder_of(c.path)
-            if top is not None and (top == c.path or top not in created_dirs):
-                created_dirs[top] = c if top == c.path else created_dirs.get(top)
+            top = new_folder_of(path)
+            if top is not None and (top == path or top not in created_dirs):
+                created_dirs[top] = c if top == path else created_dirs.get(top)
         created = [LocalChange(ChangeType.CREATED, top, True) for top in created_dirs]
         if not created:
             return changes
