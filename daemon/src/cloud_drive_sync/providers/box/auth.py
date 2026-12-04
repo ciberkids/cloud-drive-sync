@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cloud_drive_sync.providers.base import AuthProvider, CloudClient
+from cloud_drive_sync.providers.base import AuthProvider, CloudClient, extract_auth_code
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.box.auth")
@@ -81,7 +81,7 @@ class BoxAuth(AuthProvider):
             BoxAuth._pending_flow = (oauth, client_id, client_secret)
             raise _AuthUrlReady(auth_url)
 
-        auth_code = input("Enter the authorization code: ").strip()
+        auth_code = extract_auth_code(input("Paste the redirect URL or the code: "))
         return self._finish(oauth, auth_code, client_id, client_secret)
 
     @classmethod
@@ -89,9 +89,12 @@ class BoxAuth(AuthProvider):
         """Complete a pending two-step auth flow by exchanging the code."""
         if cls._pending_flow is None:
             raise ValueError("No pending Box auth flow. Call add_account first.")
+        # Parsed before the flow is consumed: a paste with no code leaves the flow
+        # pending, so the user can paste again instead of starting over.
+        auth_code = extract_auth_code(code)
         oauth, client_id, client_secret = cls._pending_flow
         cls._pending_flow = None
-        return cls._finish(oauth, code.strip(), client_id, client_secret)
+        return cls._finish(oauth, auth_code, client_id, client_secret)
 
     @staticmethod
     def _finish(oauth: Any, auth_code: str, client_id: str, client_secret: str) -> dict:

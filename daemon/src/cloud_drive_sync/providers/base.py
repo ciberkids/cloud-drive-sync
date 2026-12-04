@@ -5,6 +5,46 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+
+def extract_auth_code(pasted: str) -> str:
+    """Return the OAuth authorization code from what the user pasted.
+
+    The web UI and the CLI ask for the address the browser lands on after sign-in
+    (``http://localhost/?code=...``), and some providers show a bare code on their
+    own page instead, so both have to work for every provider that takes a pasted
+    code (#81). Dropbox and Box used to send the whole URL to the SDK as the code.
+
+    The URL is parsed, not pattern-matched: ``parse_qs`` decodes the value, and a
+    Google code contains ``/``, which arrives as ``%2F``. Anything that is not an
+    ``http(s)`` URL with a host is taken as the code itself.
+
+    Raises ``ValueError`` when the paste is empty, when the redirect carries an
+    ``error`` (the user refused, or the provider rejected the request), or when a
+    URL has no ``code`` — sending such a URL to the provider as the code only
+    produces an opaque ``invalid_grant``.
+    """
+    text = (pasted or "").strip()
+    if not text:
+        raise ValueError("No authorization code was given.")
+
+    parts = urlsplit(text)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return text
+
+    params = parse_qs(parts.query)
+    if "error" in params:
+        detail = (params.get("error_description") or params["error"])[0]
+        raise ValueError(f"The provider did not grant access: {detail}")
+
+    code = (params.get("code") or [""])[0].strip()
+    if not code:
+        raise ValueError(
+            "The pasted URL has no 'code' parameter. Paste the full address that the "
+            "browser shows after you allow access, or paste only the code."
+        )
+    return code
 
 
 class CloudClient(ABC):

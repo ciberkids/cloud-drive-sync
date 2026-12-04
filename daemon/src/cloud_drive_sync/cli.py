@@ -356,8 +356,11 @@ def account_add(provider: str, headless: bool):
             # Two-step flow: daemon returned the auth URL, we need to collect the code
             auth_url = result.get("auth_url", "")
             click.echo(f"\nVisit this URL to authorize:\n\n  {auth_url}\n")
-            click.echo("Sign in, click 'Allow', then copy the authorization code.\n")
-            code = click.prompt("Enter the authorization code")
+            click.echo(
+                "Sign in and click 'Allow'. Then copy the full address that the browser "
+                "shows, or only the code that the provider shows.\n"
+            )
+            code = click.prompt("Paste the redirect URL or the code")
             result = _run_client_call("exchange_auth_code", {"provider": provider, "code": code})
             if isinstance(result, dict) and result.get("status") == "ok":
                 click.echo(f"Account added: {result.get('email', provider)}")

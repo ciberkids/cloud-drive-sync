@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cloud_drive_sync.providers.base import AuthProvider, CloudClient
+from cloud_drive_sync.providers.base import AuthProvider, CloudClient, extract_auth_code
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.dropbox.auth")
@@ -65,7 +65,7 @@ class DropboxAuth(AuthProvider):
             DropboxAuth._pending_flow = (auth_flow, self._app_key)
             raise _AuthUrlReady(authorize_url)
 
-        auth_code = input("Enter the authorization code: ").strip()
+        auth_code = extract_auth_code(input("Enter the authorization code: "))
         return self._finish(auth_flow, auth_code, self._app_key)
 
     @classmethod
@@ -73,13 +73,16 @@ class DropboxAuth(AuthProvider):
         """Complete a pending two-step auth flow by exchanging the code."""
         if cls._pending_flow is None:
             raise ValueError("No pending Dropbox auth flow. Call add_account first.")
+        # Parsed before the flow is consumed: a paste with no code leaves the flow
+        # pending, so the user can paste again instead of starting over.
+        auth_code = extract_auth_code(code)
         auth_flow, app_key = cls._pending_flow
         cls._pending_flow = None
-        return cls._finish(auth_flow, code, app_key)
+        return cls._finish(auth_flow, auth_code, app_key)
 
     @staticmethod
     def _finish(auth_flow: Any, auth_code: str, app_key: str) -> dict:
-        oauth_result = auth_flow.finish(auth_code.strip())
+        oauth_result = auth_flow.finish(auth_code)
         log.info("Dropbox OAuth2 authorization successful")
         return {
             "access_token": oauth_result.access_token,

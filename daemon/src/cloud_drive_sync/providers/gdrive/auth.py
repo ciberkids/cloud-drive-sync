@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from cloud_drive_sync.providers.base import AuthProvider, CloudClient
+from cloud_drive_sync.providers.base import AuthProvider, CloudClient, extract_auth_code
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.gdrive.auth")
@@ -70,31 +70,21 @@ class GoogleDriveAuth(AuthProvider):
         response = input("Paste the redirect URL (or just the code): ").strip()
 
         # Accept either the full redirect URL or just the code
-        code = self._extract_code(response)
+        code = extract_auth_code(response)
         flow.fetch_token(code=code)
         log.info("OAuth2 headless authorization successful")
         return flow.credentials
-
-    @staticmethod
-    def _extract_code(response: str) -> str:
-        """Extract the auth code from a redirect URL or raw code string."""
-        from urllib.parse import parse_qs, urlparse
-
-        if response.startswith("http"):
-            parsed = urlparse(response)
-            params = parse_qs(parsed.query)
-            if "code" in params:
-                return params["code"][0]
-        return response
 
     @classmethod
     def exchange_code(cls, code: str) -> Any:
         """Complete a pending two-step auth flow by exchanging the code."""
         if cls._pending_flow is None:
             raise ValueError("No pending auth flow. Call add_account first.")
+        # Parsed before the flow is consumed: a refused redirect or a paste with no
+        # code leaves the flow pending, so the user can paste again.
+        code = extract_auth_code(code)
         flow = cls._pending_flow
         cls._pending_flow = None
-        code = cls._extract_code(code)
         flow.fetch_token(code=code)
         log.info("OAuth2 code exchange successful")
         return flow.credentials

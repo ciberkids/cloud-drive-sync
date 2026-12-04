@@ -82,7 +82,12 @@ To add the account:
 5. The browser shows a page that does not load. Copy the full URL from the address bar.
 6. Paste the URL into the field in the web UI and click **Complete Setup**.
 
-Dropbox and Box use the same form. For these providers, paste the authorization code.
+Dropbox and Box use the same form:
+
+- **Box:** paste the full URL from the address bar, or only the value of `code`.
+- **Dropbox:** Dropbox shows an authorization code on its own page, and the browser does not go to a `localhost` URL. Paste the code.
+
+The daemon gets the code from a pasted URL. If the URL contains `error=` and no `code=`, the provider refused the sign-in, and the UI shows the error. The form stays open after an error. To try again, click the sign-in button again, then paste the new URL or code.
 
 ### Custom OAuth credentials (power users)
 
@@ -324,8 +329,8 @@ To add the account:
 
 3. The daemon opens your browser. Sign in to Box and click to grant access.
 4. Box sends the browser to your redirect URI. Nothing listens there, so the page does not load.
-5. Copy the value of the `code` parameter from the address bar. Copy only the value, not the full URL.
-6. Paste the code at the prompt and press Enter.
+5. Copy the full URL from the address bar. You can also copy only the value of the `code` parameter.
+6. Paste the URL or the code at the prompt and press Enter.
 
 ### Headless
 
@@ -339,8 +344,8 @@ To add the account without a browser on the daemon machine:
    ```
 
 3. The command shows an authorization URL. Open the URL in any browser and sign in to Box.
-4. Copy the value of the `code` parameter from the address bar.
-5. Paste the code at the prompt and press Enter.
+4. Copy the full URL from the address bar, or only the value of the `code` parameter.
+5. Paste the URL or the code at the prompt and press Enter.
 
 ---
 
