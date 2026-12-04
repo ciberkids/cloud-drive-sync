@@ -148,11 +148,25 @@ To add the account from the command line, type:
 cloud-drive-sync account add --provider nextcloud
 ```
 
-The CLI prompts for:
+The command asks for:
 
 1. **Server URL** — your Nextcloud server address, for example `https://cloud.example.com`
 2. **Username** — your Nextcloud login username
-3. **App password** — the password you generated above (not your usual login password)
+3. **App password** — the password you generated above (not your usual login password). The command does not show the password when you type it.
+
+The command asks, not the daemon. Thus this procedure also works when the daemon runs in the background, as a service or in a container.
+
+To add the account from a script, give the values as options. The command then asks for nothing.
+
+> **CAUTION:** Do not give the password with `--app-password` on a shared machine. Other users can see it in the process list. Use the environment variable `CDS_NEXTCLOUD_APP_PASSWORD`.
+
+Set the variable in the shell where you type the command. The command reads it, not the daemon.
+
+```bash
+export CDS_NEXTCLOUD_APP_PASSWORD='xxxxx-xxxxx-xxxxx-xxxxx-xxxxx'
+cloud-drive-sync account add --provider nextcloud \
+  --server-url https://cloud.example.com --username alice
+```
 
 The daemon identifies the account by the email address in your Nextcloud profile. If the profile has no email address, it uses your display name. To see the identifier, type `cloud-drive-sync account list`. Use this identifier for `--account` in `pair add`.
 

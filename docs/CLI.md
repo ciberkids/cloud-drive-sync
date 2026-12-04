@@ -16,6 +16,7 @@ Daemon:
 
 Accounts:
   account add [--provider P]       Add a new cloud account
+  account add --provider nextcloud [--server-url U] [--username N] [--app-password P]
   account remove <email>           Remove an account
   account list                     List all accounts
 
@@ -178,6 +179,11 @@ cloud-drive-sync account add --provider box
 
 # Use console-based auth (no browser, for headless servers)
 cloud-drive-sync account add --provider gdrive --headless
+
+# Add a Nextcloud account from a script, with no prompts
+export CDS_NEXTCLOUD_APP_PASSWORD='xxxxx-xxxxx-xxxxx-xxxxx-xxxxx'
+cloud-drive-sync account add --provider nextcloud \
+  --server-url https://cloud.example.com --username alice
 ```
 
 **Options:**
@@ -186,11 +192,18 @@ cloud-drive-sync account add --provider gdrive --headless
 |--------|---------|-------------|
 | `--provider` | `gdrive` | Cloud provider: `gdrive`, `dropbox`, `onedrive`, `nextcloud`, `box` |
 | `--headless` | off | Use console-based auth flow (paste URL instead of opening browser). Required for Docker and SSH sessions. |
+| `--server-url` | asked | Nextcloud only. The server address, for example `https://cloud.example.com`. |
+| `--username` | asked | Nextcloud only. The login name. |
+| `--app-password` | asked, hidden | Nextcloud only. The app password. You can also set it in `CDS_NEXTCLOUD_APP_PASSWORD`, in the shell where you type the command. |
+
+The Nextcloud options are refused for the other providers.
+
+> **CAUTION:** Other users of the machine can see a password that you give with `--app-password`, because it is in the process list. In a script, set `CDS_NEXTCLOUD_APP_PASSWORD` instead. At the prompt, the password is not shown.
 
 **What happens:**
 
 1. For OAuth providers (Google, Dropbox, OneDrive, Box): opens your browser for sign-in
-2. For Nextcloud: prompts for server URL, username, and app password
+2. For Nextcloud: the command asks for each value that you did not give as an option (server URL, username, app password). It sends them to the daemon. The daemon does not need a terminal for this
 3. Credentials are encrypted at rest and stored per-account, readable only by your user (`0600`). A file written by an older version is upgraded to encrypted storage the first time it is read
 4. The account appears in `account list` and can be assigned to sync pairs
 

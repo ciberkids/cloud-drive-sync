@@ -344,14 +344,77 @@ def account():
     """Manage cloud storage accounts."""
 
 
+#: Options that only mean something for ``--provider nextcloud``.
+_NEXTCLOUD_OPTIONS = ("server_url", "username", "app_password")
+
+
+def _nextcloud_credentials(server_url: str | None, username: str | None, app_password: str | None) -> dict:
+    """Ask for whatever Nextcloud credential was not given as an option.
+
+    The CLI asks, not the daemon: the daemon's own fallback prompt needs a TTY on
+    the *daemon*, which a background daemon, a service or a container never has,
+    so ``account add --provider nextcloud`` failed with "credentials required"
+    (#81). The keys are the flat ones the web UI sends, through the same handler.
+    """
+    if server_url is None:
+        server_url = click.prompt("Nextcloud server URL (for example https://cloud.example.com)")
+    if username is None:
+        username = click.prompt("Nextcloud username")
+    if app_password is None:
+        app_password = click.prompt("Nextcloud app password", hide_input=True)
+
+    values = {
+        "server_url": server_url.strip().rstrip("/"),
+        "username": username.strip(),
+        "app_password": app_password.strip(),
+    }
+    labels = {"server_url": "Server URL", "username": "Username", "app_password": "App password"}
+    for key, value in values.items():
+        if not value:
+            raise click.UsageError(f"{labels[key]} is required for a Nextcloud account.")
+    return values
+
+
 @account.command("add")
 @click.option("--provider", type=click.Choice(["gdrive", "dropbox", "onedrive", "nextcloud", "box"]), default="gdrive")
 @click.option("--headless", is_flag=True, help="Use console-based auth (no browser)")
-def account_add(provider: str, headless: bool):
+@click.option("--server-url", default=None, help="Nextcloud only: the server address. Asked for if absent.")
+@click.option("--username", default=None, help="Nextcloud only: the login name. Asked for if absent.")
+@click.option(
+    "--app-password",
+    default=None,
+    envvar="CDS_NEXTCLOUD_APP_PASSWORD",
+    show_envvar=True,
+    help="Nextcloud only: the app password. Asked for, hidden, if absent. "
+         "Prefer the environment variable: an option is visible in the process list.",
+)
+def account_add(
+    provider: str,
+    headless: bool,
+    server_url: str | None,
+    username: str | None,
+    app_password: str | None,
+):
     """Add a new cloud account."""
+    params: dict = {"provider": provider, "headless": headless}
+    if provider == "nextcloud":
+        params.update(_nextcloud_credentials(server_url, username, app_password))
+    else:
+        # Only options typed on the command line are refused. The password's
+        # environment variable may be set for other reasons, and must not stop a
+        # Google or Dropbox account from being added.
+        ctx = click.get_current_context()
+        given = [
+            "--" + name.replace("_", "-")
+            for name in _NEXTCLOUD_OPTIONS
+            if ctx.get_parameter_source(name) is click.core.ParameterSource.COMMANDLINE
+        ]
+        if given:
+            raise click.UsageError(f"{', '.join(given)} apply only to --provider nextcloud.")
+
     click.echo(f"Adding {provider} account...")
     try:
-        result = _run_client_call("add_account", {"provider": provider, "headless": headless})
+        result = _run_client_call("add_account", params)
         if isinstance(result, dict) and result.get("status") == "auth_url":
             # Two-step flow: daemon returned the auth URL, we need to collect the code
             auth_url = result.get("auth_url", "")
