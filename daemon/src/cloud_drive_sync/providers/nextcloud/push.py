@@ -30,11 +30,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import ssl
 from dataclasses import dataclass
 from typing import Any
 
 from cloud_drive_sync.providers.base import CloudChangePoller
 from cloud_drive_sync.providers.gdrive.changes import RemoteChange
+from cloud_drive_sync.providers.nextcloud.tls import aiohttp_ssl
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.nextcloud.push")
@@ -74,6 +76,7 @@ async def discover_push_endpoints(
     *,
     session: Any = None,
     timeout: float = 15.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> PushEndpoints | None:
     """Return the advertised ``notify_push`` endpoints, or ``None`` if unsupported.
 
@@ -90,7 +93,9 @@ async def discover_push_endpoints(
     if owns_session:
         session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout))
     try:
-        async with session.get(url, headers=headers, auth=auth) as resp:
+        async with session.get(
+            url, headers=headers, auth=auth, ssl=aiohttp_ssl(ssl_context)
+        ) as resp:
             if resp.status != 200:
                 log.debug("Capabilities request returned %s; assuming no push", resp.status)
                 return None
@@ -124,10 +129,12 @@ async def discover_push_endpoint(
     *,
     session: Any = None,
     timeout: float = 15.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> str | None:
     """Just the WebSocket URL, for callers that need nothing else."""
     found = await discover_push_endpoints(
-        server_url, username, password, session=session, timeout=timeout
+        server_url, username, password, session=session, timeout=timeout,
+        ssl_context=ssl_context,
     )
     return found.websocket if found else None
 
@@ -139,6 +146,7 @@ async def fetch_pre_auth_token(
     *,
     session: Any = None,
     timeout: float = 15.0,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> str | None:
     """Exchange the account password for a short-lived push token.
 
@@ -158,7 +166,9 @@ async def fetch_pre_auth_token(
         session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout))
     try:
         async with session.post(
-            pre_auth_url, auth=aiohttp.BasicAuth(username, password)
+            pre_auth_url,
+            auth=aiohttp.BasicAuth(username, password),
+            ssl=aiohttp_ssl(ssl_context),
         ) as resp:
             if resp.status != 200:
                 log.debug("pre_auth returned %s; falling back to password auth", resp.status)
@@ -295,12 +305,21 @@ class NextcloudPushPoller(CloudChangePoller):
             self._client._server_url,
             self._client._username,
             self._client._app_password,
+            ssl_context=self._ssl_context(),
         )
         if not found:
             return
         self._endpoint = found.websocket
         self._pre_auth_url = found.pre_auth
         self._task = asyncio.create_task(self._run())
+
+    def _ssl_context(self) -> ssl.SSLContext | None:
+        """The account's CA file as a context (#81), or None for the default.
+
+        Every request this poller makes takes it, because a missed one would be
+        invisible: push swallows connection errors and falls back to polling.
+        """
+        return getattr(self._client, "_ssl_context", None)
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -353,16 +372,19 @@ class NextcloudPushPoller(CloudChangePoller):
             # over the socket works, but this avoids putting a long-lived
             # credential on the wire on every reconnect.
             user, secret = self._client._username, self._client._app_password
+            tls = self._ssl_context()
             if self._pre_auth_url:
                 token = await fetch_pre_auth_token(
-                    self._pre_auth_url, user, secret, session=session
+                    self._pre_auth_url, user, secret, session=session, ssl_context=tls
                 )
                 if token:
                     # An empty username is how notify_push distinguishes a token
                     # from a password.
                     user, secret = "", token
 
-            async with session.ws_connect(self._endpoint, heartbeat=30) as ws:
+            async with session.ws_connect(
+                self._endpoint, heartbeat=30, ssl=aiohttp_ssl(tls)
+            ) as ws:
                 await ws.send_str(user)
                 await ws.send_str(secret)
 

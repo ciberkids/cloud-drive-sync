@@ -663,6 +663,14 @@ curl -X POST http://localhost:8080/api/accounts \
   -H "Content-Type: application/json" \
   -d '{"provider": "gdrive", "headless": true}'
 
+# Add a Nextcloud account. ca_bundle is optional: a PEM file on the daemon's
+# machine, for a self-signed server (see Provider-Setup)
+curl -X POST http://localhost:8080/api/accounts \
+  -H "Content-Type: application/json" \
+  -d @nextcloud-account.json
+# nextcloud-account.json: {"provider": "nextcloud", "server_url": "https://cloud.example.com",
+#   "username": "alice", "app_password": "...", "ca_bundle": "/path/to/ca.pem"}
+
 # List sync pairs
 curl http://localhost:8080/api/pairs
 

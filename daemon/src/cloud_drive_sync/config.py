@@ -56,6 +56,9 @@ class Account:
     display_name: str = ""
     provider: str = "gdrive"
     server_url: str = ""  # For self-hosted providers (e.g. Nextcloud)
+    # Nextcloud: a CA file to trust instead of the system store, for a
+    # self-signed server (#81). Empty = the system store.
+    ca_bundle: str = ""
     max_concurrent_transfers: int = 0  # 0 = use global default
     # Emergency stop for this account (#54). Persisted so a restart cannot
     # silently resume activity the user deliberately halted.
@@ -287,6 +290,7 @@ class Config:
                     display_name=acct_data.get("display_name", ""),
                     provider=acct_data.get("provider", "gdrive"),
                     server_url=acct_data.get("server_url", ""),
+                    ca_bundle=acct_data.get("ca_bundle", ""),
                     max_concurrent_transfers=acct_data.get("max_concurrent_transfers", 0),
                     stopped=acct_data.get("stopped", False),
                 )
@@ -383,6 +387,7 @@ class Config:
                     "display_name": a.display_name,
                     "provider": a.provider,
                     **({"server_url": a.server_url} if a.server_url else {}),
+                    **({"ca_bundle": a.ca_bundle} if a.ca_bundle else {}),
                     **({"max_concurrent_transfers": a.max_concurrent_transfers} if a.max_concurrent_transfers else {}),
                     **({"stopped": True} if a.stopped else {}),
                 }

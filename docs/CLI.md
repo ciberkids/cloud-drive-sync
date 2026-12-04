@@ -16,7 +16,7 @@ Daemon:
 
 Accounts:
   account add [--provider P]       Add a new cloud account
-  account add --provider nextcloud [--server-url U] [--username N] [--app-password P]
+  account add --provider nextcloud [--server-url U] [--username N] [--app-password P] [--ca-bundle F]
   account remove <email>           Remove an account
   account list                     List all accounts
 
@@ -195,6 +195,7 @@ cloud-drive-sync account add --provider nextcloud \
 | `--server-url` | asked | Nextcloud only. The server address, for example `https://cloud.example.com`. |
 | `--username` | asked | Nextcloud only. The login name. |
 | `--app-password` | asked, hidden | Nextcloud only. The app password. You can also set it in `CDS_NEXTCLOUD_APP_PASSWORD`, in the shell where you type the command. |
+| `--ca-bundle` | none | Nextcloud only. A PEM file with the certificate to trust for a self-signed or private-CA server. The daemon then trusts only this file for the account. Refer to [Provider Setup](Provider-Setup#self-signed-or-private-ca-server). |
 
 The Nextcloud options are refused for the other providers.
 

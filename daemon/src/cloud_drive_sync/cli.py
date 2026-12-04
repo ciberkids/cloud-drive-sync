@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
@@ -345,7 +346,7 @@ def account():
 
 
 #: Options that only mean something for ``--provider nextcloud``.
-_NEXTCLOUD_OPTIONS = ("server_url", "username", "app_password")
+_NEXTCLOUD_OPTIONS = ("server_url", "username", "app_password", "ca_bundle")
 
 
 def _nextcloud_credentials(server_url: str | None, username: str | None, app_password: str | None) -> dict:
@@ -388,17 +389,31 @@ def _nextcloud_credentials(server_url: str | None, username: str | None, app_pas
     help="Nextcloud only: the app password. Asked for, hidden, if absent. "
          "Prefer the environment variable: an option is visible in the process list.",
 )
+@click.option(
+    "--ca-bundle",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Nextcloud only: a PEM file with the certificate to trust, for a self-signed "
+         "or private-CA server. The account then trusts only this file.",
+)
 def account_add(
     provider: str,
     headless: bool,
     server_url: str | None,
     username: str | None,
     app_password: str | None,
+    ca_bundle: str | None,
 ):
     """Add a new cloud account."""
     params: dict = {"provider": provider, "headless": headless}
     if provider == "nextcloud":
         params.update(_nextcloud_credentials(server_url, username, app_password))
+        if ca_bundle:
+            # Absolute, because the daemon resolves a relative path against its own
+            # working directory, not this shell's. Symlinks are kept, so the config
+            # names the link and a certificate renewed behind it is used after the
+            # next restart (#81).
+            params["ca_bundle"] = os.path.abspath(os.path.expanduser(ca_bundle))
     else:
         # Only options typed on the command line are refused. The password's
         # environment variable may be set for other reasons, and must not stop a

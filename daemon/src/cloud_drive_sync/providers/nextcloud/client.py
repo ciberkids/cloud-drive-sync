@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from cloud_drive_sync.providers.base import CloudClient
+from cloud_drive_sync.providers.nextcloud.tls import ssl_context
 from cloud_drive_sync.util.logging import get_logger
 from cloud_drive_sync.util.retry import async_retry
 
@@ -23,7 +24,14 @@ class NextcloudClient(CloudClient):
     Folder identifiers in ``list_files`` are WebDAV paths (e.g. ``/`` or ``/Documents``).
     """
 
-    def __init__(self, nc: Any, server_url: str, username: str = "", app_password: str = "") -> None:
+    def __init__(
+        self,
+        nc: Any,
+        server_url: str,
+        username: str = "",
+        app_password: str = "",
+        ca_bundle: str = "",
+    ) -> None:
         """Initialise with a connected ``Nextcloud`` (nc-py-api) instance.
 
         Args:
@@ -31,11 +39,18 @@ class NextcloudClient(CloudClient):
             server_url: Base URL of the Nextcloud instance.
             username: Nextcloud username (stored for direct WebDAV streaming).
             app_password: Nextcloud app password (stored for direct WebDAV streaming).
+            ca_bundle: Path of a CA file to trust instead of the system store, for
+                a self-signed server. Applied to the httpx and aiohttp clients
+                this provider builds; ``nc`` must have been built with it too.
         """
         self._nc = nc
         self._server_url = server_url.rstrip("/")
         self._username = username or (nc.user if hasattr(nc, "user") else "")
         self._app_password = app_password
+        self._ca_bundle = ca_bundle
+        # Built once and shared by uploads (httpx) and push (aiohttp). None keeps
+        # each library's default verification against the system store.
+        self._ssl_context = ssl_context(ca_bundle)
 
     # ── CloudClient capability properties ───────────────────────────
 

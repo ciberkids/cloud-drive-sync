@@ -173,7 +173,55 @@ The daemon identifies the account by the email address in your Nextcloud profile
 ### Notes
 
 - Do not add `/remote.php/dav` to the server URL. The daemon adds the WebDAV path itself. The daemon removes a trailing slash.
-- Cloud Drive Sync has no setting to turn off certificate verification. Thus the server must have a certificate that the machine trusts.
+- Cloud Drive Sync has no setting to turn off certificate verification. For a server with a self-signed certificate, or a certificate from your own CA, give the daemon a CA file. Refer to [Self-signed or private-CA server](#self-signed-or-private-ca-server).
+
+### Self-signed or private-CA server
+
+By default, the daemon accepts only a server certificate that the system trusts. For a self-signed certificate, or a certificate from a private CA, give the daemon a CA file for the account. The daemon uses the file for every connection to this account: the file list, uploads, downloads and push notifications.
+
+> **CAUTION:** For this account, the daemon trusts only the certificates in the file. It does not also use the system store. If the server changes to a certificate from a public CA, add the account again without `--ca-bundle`.
+
+To add the account with a CA file:
+
+1. Get the certificate as a PEM file:
+   - For a self-signed certificate, use the server certificate.
+   - For a private CA, use the certificate of the CA.
+
+   The administrator of the server can give you the file.
+
+   > **WARNING:** If you download the certificate from the server over the network, an attacker can send you a false certificate. Compare the SHA-256 fingerprint of the file with the fingerprint on the server before you use the file.
+
+   To save the certificate that the server sends, and show its fingerprint, type:
+
+   ```bash
+   openssl s_client -connect cloud.example.com:443 </dev/null 2>/dev/null \
+     | openssl x509 -outform PEM > ~/nextcloud-ca.pem
+   openssl x509 -in ~/nextcloud-ca.pem -noout -fingerprint -sha256
+   ```
+
+2. Put the file where the daemon can read it. In a container, put the file in a volume that the container mounts, and use the path in the container.
+3. Add the account with `--ca-bundle`:
+
+   ```bash
+   cloud-drive-sync account add --provider nextcloud --ca-bundle ~/nextcloud-ca.pem
+   ```
+
+4. The daemon checks the file before it connects. If the file does not exist or contains no certificate, the command shows an error, and the daemon does not add the account.
+
+The daemon stores the absolute path with the account in `config.toml`:
+
+```toml
+[[accounts]]
+email = "alice@example.com"
+provider = "nextcloud"
+ca_bundle = "/home/alice/nextcloud-ca.pem"
+```
+
+The daemon reads the file when it starts. After you replace the file, restart the daemon.
+
+To stop using the file, add the account again without `--ca-bundle`. Or stop the daemon, remove the `ca_bundle` line from `config.toml`, and start the daemon.
+
+> **NOTE:** The desktop UI and the web UI have no field for the CA file. Use the command. For Docker, type `docker exec -it cloud-drive-sync python -m cloud_drive_sync account add --provider nextcloud --ca-bundle /path/in/container.pem`.
 
 ---
 

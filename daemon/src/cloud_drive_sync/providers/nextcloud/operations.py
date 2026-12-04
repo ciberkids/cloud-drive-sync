@@ -109,7 +109,11 @@ class NextcloudFileOps(CloudFileOps):
                             loop.call_soon_threadsafe(progress_callback, uploaded, file_size, speed)
                         yield chunk
 
-            with httpx.Client(timeout=300) as client:
+            # The account's CA file, if it has one (#81). nc-py-api gets the same
+            # file; without it here a self-signed server listed fine and then
+            # failed every upload.
+            verify = self._client._ssl_context or True
+            with httpx.Client(timeout=300, verify=verify) as client:
                 # Content-Length must be set explicitly: without it httpx sends
                 # Transfer-Encoding: chunked, which Nextcloud WebDAV silently
                 # accepts but writes 0 bytes to the file (issue #38).

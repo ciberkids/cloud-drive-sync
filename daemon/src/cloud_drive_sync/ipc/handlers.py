@@ -1278,7 +1278,7 @@ class RequestHandler:
         headless = params.get("headless", False)
         # Collect any provider-specific credentials passed directly (e.g. Nextcloud
         # server_url / username / app_password) so non-OAuth providers don't need a TTY.
-        extra_keys = {"server_url", "username", "app_password", "server", "token"}
+        extra_keys = {"server_url", "username", "app_password", "ca_bundle", "server", "token"}
         extra = {k: v for k, v in params.items() if k in extra_keys and v}
         if self._auth_callback:
             import asyncio

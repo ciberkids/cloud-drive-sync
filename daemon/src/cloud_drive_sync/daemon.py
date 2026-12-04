@@ -180,6 +180,10 @@ class Daemon:
         if not creds:
             log.warning("No valid credentials for %s (%s)", account.email, provider_name)
             return
+        if account.ca_bundle and isinstance(creds, dict):
+            # The CA file lives with the account in config.toml, not in the
+            # credentials file, so an edit to the config takes effect (#81).
+            creds = {**creds, "ca_bundle": account.ca_bundle}
         clients[f"{provider_name}:{account.email}"] = await provider.auth_cls().create_client(
             creds
         )
@@ -513,11 +517,21 @@ class Daemon:
             # Save credentials
             auth_provider.save_credentials(creds, email)
 
-            # Add account to config if not exists
-            if not any(a.email == email and a.provider == provider for a in self._config.accounts):
+            # Add the account to the config, or update the CA file of one that is
+            # already there. A sign-in without a CA file clears it: that sign-in
+            # just succeeded without one.
+            ca_bundle = (creds.get("ca_bundle") or "") if isinstance(creds, dict) else ""
+            existing = next(
+                (a for a in self._config.accounts if a.email == email and a.provider == provider),
+                None,
+            )
+            if existing is None:
                 self._config.accounts.append(
-                    Account(email=email, display_name=email, provider=provider)
+                    Account(email=email, display_name=email, provider=provider, ca_bundle=ca_bundle)
                 )
+                self._config.save()
+            elif existing.ca_bundle != ca_bundle:
+                existing.ca_bundle = ca_bundle
                 self._config.save()
 
             self._log_auth_event("auth", f"Authentication successful ({email})", "success")

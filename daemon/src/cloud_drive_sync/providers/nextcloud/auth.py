@@ -11,12 +11,22 @@ from pathlib import Path
 from typing import Any
 
 from cloud_drive_sync.providers.base import AuthProvider, CloudClient
+from cloud_drive_sync.providers.nextcloud.tls import resolve_ca_bundle
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.nextcloud.auth")
 
 # Credentials are stored as a JSON blob: {"username": "...", "app_password": "...", "server_url": "..."}
 _CREDS_DIR = Path.home() / ".config" / "cloud-drive-sync" / "accounts"
+
+
+def _cert_kwargs(ca_bundle: str) -> dict:
+    """nc-py-api's option for the CA file, only when one is set.
+
+    Left out otherwise, so nc-py-api keeps its own default (including its
+    ``NPA_NC_CERT`` environment variable) for accounts without one.
+    """
+    return {"npa_nc_cert": ca_bundle} if ca_bundle else {}
 
 
 class NextcloudAuth(AuthProvider):
@@ -39,6 +49,9 @@ class NextcloudAuth(AuthProvider):
         server_url = (creds.get("server_url") or self._server_url).rstrip("/")
         username = creds.get("username", "")
         app_password = creds.get("app_password", "")
+        # Checked first, so a wrong path fails here with its name rather than as a
+        # certificate error from the connection below.
+        ca_bundle = resolve_ca_bundle(creds.get("ca_bundle"))
 
         # Fall back to interactive prompts only when we have a real TTY
         if not server_url or not username or not app_password:
@@ -67,7 +80,12 @@ class NextcloudAuth(AuthProvider):
         try:
             from nc_py_api import Nextcloud
 
-            nc = Nextcloud(nextcloud_url=server_url, nc_auth_user=username, nc_auth_pass=app_password)
+            nc = Nextcloud(
+                nextcloud_url=server_url,
+                nc_auth_user=username,
+                nc_auth_pass=app_password,
+                **_cert_kwargs(ca_bundle),
+            )
             user_info = nc.users.get_user()  # no arg = current user
             display = getattr(user_info, "display_name", None) or nc.user
             log.info("Authenticated as: %s", display)
@@ -79,11 +97,16 @@ class NextcloudAuth(AuthProvider):
         except Exception as e:
             raise RuntimeError(f"Failed to authenticate with Nextcloud: {e}") from e
 
-        return {
+        result = {
             "server_url": server_url,
             "username": username,
             "app_password": app_password,
         }
+        if ca_bundle:
+            # For the daemon to build the client and record the path on the account
+            # in config.toml. save_credentials does not store it.
+            result["ca_bundle"] = ca_bundle
+        return result
 
     def save_credentials(self, creds: Any, account_id: str) -> None:
         """Save Nextcloud credentials as an encrypted JSON file."""
@@ -91,6 +114,10 @@ class NextcloudAuth(AuthProvider):
         creds_dir.mkdir(parents=True, exist_ok=True)
 
         creds_file = creds_dir / "nextcloud_creds.json"
+
+        # The CA path is not a secret and lives with the account in config.toml,
+        # where the user can change or remove it. A copy here would diverge from it.
+        creds = {k: v for k, v in creds.items() if k != "ca_bundle"}
 
         # Encrypted and owner-only. This stores the app password itself rather than a
         # refresh token, so it is the credential, not a handle to one. The salt goes
@@ -140,12 +167,20 @@ class NextcloudAuth(AuthProvider):
 
         from cloud_drive_sync.providers.nextcloud.client import NextcloudClient
 
+        ca_bundle = creds.get("ca_bundle") or ""
         nc = Nextcloud(
             nextcloud_url=creds["server_url"],
             nc_auth_user=creds["username"],
             nc_auth_pass=creds["app_password"],
+            **_cert_kwargs(ca_bundle),
         )
-        return NextcloudClient(nc, creds["server_url"], username=creds["username"], app_password=creds["app_password"])
+        return NextcloudClient(
+            nc,
+            creds["server_url"],
+            username=creds["username"],
+            app_password=creds["app_password"],
+            ca_bundle=ca_bundle,
+        )
 
     async def get_account_email(self, client: CloudClient) -> str:
         """Get the user's display name or email from Nextcloud."""

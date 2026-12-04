@@ -254,6 +254,7 @@ One `[[accounts]]` section per cloud account. Accounts are normally managed via 
 | `display_name` | string | Human-readable label shown in the UI |
 | `provider` | string | `"gdrive"`, `"nextcloud"`, `"dropbox"`, `"onedrive"`, or `"box"` |
 | `server_url` | string | Nextcloud only — base URL of the Nextcloud server, e.g. `https://cloud.example.com` |
+| `ca_bundle` | string | Nextcloud only — absolute path of a PEM file to trust instead of the system store, for a self-signed or private-CA server. Set by `account add --ca-bundle`. Absent = the system store. See [Provider Setup](Provider-Setup#self-signed-or-private-ca-server) |
 
 **Where credentials live.** Cloud credentials — OAuth tokens and Nextcloud app passwords — are **not** in `config.toml`. They are encrypted at rest in separate files, owner-readable only (`0600`); see [Authentication](Architecture#authentication) for the layout. No system keychain is involved, on any platform.
 
