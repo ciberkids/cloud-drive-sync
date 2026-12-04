@@ -239,6 +239,30 @@ class BoxClient(CloudClient):
         return _normalize_item(updated)
 
     @async_retry(max_retries=3, base_delay=1.0)
+    async def move_folder(
+        self,
+        folder_id: str,
+        new_parent_id: str,
+        new_name: str | None = None,
+    ) -> dict[str, Any]:
+        # Box keeps file ids and folder ids apart: a folder moves with
+        # PUT /folders/{id}, not with the files call in move_file (#71).
+        from box_sdk_gen.managers.folders import UpdateFolderByIdParent
+
+        kwargs: dict[str, Any] = {
+            "parent": UpdateFolderByIdParent(id=new_parent_id),
+        }
+        if new_name:
+            kwargs["name"] = new_name
+
+        updated = await self._run(
+            self._client.folders.update_folder_by_id,
+            folder_id,
+            **kwargs,
+        )
+        return _normalize_item(updated)
+
+    @async_retry(max_retries=3, base_delay=1.0)
     async def delete_file(self, file_id: str) -> None:
         await self._run(self._client.files.delete_file_by_id, file_id)
 

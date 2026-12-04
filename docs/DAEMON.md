@@ -192,7 +192,6 @@ For Dropbox, OneDrive and Box, the daemon compares the files with each provider'
 
 ### Limits
 
-- **Box:** folder renames are not supported yet. The move fails, the folder keeps its old name on Box, and nothing is deleted. The next start syncs the folder as described for changes made while the daemon is stopped. File renames use a different call and are not affected.
 - **`download_only` pairs:** local renames are not sent to the remote, as with every other local change.
 - **`remote_wins` strategy:** the daemon undoes a local file rename. It deletes the renamed local copy and downloads the file again under its remote name. It does not undo a local folder rename, and the remote folder keeps its old name.
 - **Changes made while the daemon is stopped** are found by the full scan at the next start. A renamed file is moved, as above. A renamed folder is synced as a new folder, and its files are moved into it. The old, empty folder stays on the remote.

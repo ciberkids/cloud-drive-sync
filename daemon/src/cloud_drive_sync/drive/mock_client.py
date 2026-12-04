@@ -258,6 +258,18 @@ class MockDriveClient:
         log.debug("Mock moved: %s -> parent=%s name=%s", file_id, new_parent_id, new_name)
         return dict(meta)
 
+    async def move_folder(
+        self,
+        folder_id: str,
+        new_parent_id: str,
+        new_name: str | None = None,
+    ) -> dict[str, Any]:
+        # Not a CloudClient subclass, so it does not get the default there. The
+        # mock moves a folder and a file the same way, like most providers.
+        return await self.move_file(
+            file_id=folder_id, new_parent_id=new_parent_id, new_name=new_name
+        )
+
     async def delete_file(self, file_id: str) -> None:
         if file_id in self._files:
             meta = self._files.pop(file_id)

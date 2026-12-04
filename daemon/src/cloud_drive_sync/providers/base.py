@@ -124,6 +124,22 @@ class CloudClient(ABC):
 
     # ── Optional methods with default implementations ───────────────
 
+    async def move_folder(
+        self,
+        folder_id: str,
+        new_parent_id: str,
+        new_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Move a folder to a new parent folder and optionally rename it.
+
+        Most providers move a folder and a file with the same call, so this
+        default is ``move_file``. Override it where the API keeps folders apart:
+        Box has separate ids and endpoints for files and folders (#71).
+        """
+        return await self.move_file(
+            file_id=folder_id, new_parent_id=new_parent_id, new_name=new_name
+        )
+
     async def export_file(self, file_id: str, mime_type: str) -> bytes:
         """Export a native doc to a specific format. Only for providers with supports_export."""
         raise NotImplementedError(f"{type(self).__name__} does not support export")

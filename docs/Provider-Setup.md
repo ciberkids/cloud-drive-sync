@@ -277,8 +277,6 @@ The daemon finds the approval automatically. You do not paste anything.
 
 Box needs a free custom app in the Box Developer Console.
 
-> **NOTE:** Box does not support folder renames and folder moves yet. A folder rename or move fails, and the daemon does not change the folder on Box ([issue #71](https://github.com/ciberkids/cloud-drive-sync/issues/71)).
-
 ### Create a Box app
 
 1. Go to [https://app.box.com/developers/console](https://app.box.com/developers/console) and sign in.

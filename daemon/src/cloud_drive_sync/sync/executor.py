@@ -565,11 +565,20 @@ class SyncExecutor:
         # Ensure destination parent directories exist
         new_parent_id = await self._ensure_remote_dirs(dest_path)
 
-        result = await self._drive_client.move_file(
-            file_id=remote_id,
-            new_parent_id=new_parent_id,
-            new_name=new_name,
-        )
+        if action.is_directory:
+            # A folder has its own call: on Box a folder id is not a file id
+            # (#71). The default in CloudClient is move_file.
+            result = await self._drive_client.move_folder(
+                folder_id=remote_id,
+                new_parent_id=new_parent_id,
+                new_name=new_name,
+            )
+        else:
+            result = await self._drive_client.move_file(
+                file_id=remote_id,
+                new_parent_id=new_parent_id,
+                new_name=new_name,
+            )
 
         if action.is_directory:
             # The cached ids are keyed by path; both names now point elsewhere.
