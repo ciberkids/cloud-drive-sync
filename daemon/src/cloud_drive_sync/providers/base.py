@@ -2,13 +2,39 @@
 
 from __future__ import annotations
 
+import secrets
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 
-def extract_auth_code(pasted: str) -> str:
+class AuthUrlReady(Exception):
+    """The first step of a two-step sign-in is done: the user must open ``url``.
+
+    Raised when the daemon has no terminal to ask for the code. It carries what
+    the second step needs, so the daemon can hold it per sign-in instead of in
+    one class-level slot per provider (#104):
+
+    - ``flow``: whatever the provider needs to finish (an OAuth flow object).
+    - ``state``: the OAuth ``state`` written into ``url``, or None when the
+      provider sends no redirect back (Dropbox shows the code on its own page).
+    """
+
+    def __init__(self, url: str, *, flow: Any = None, state: str | None = None) -> None:
+        self.url = url
+        self.flow = flow
+        self.state = state
+        super().__init__(url)
+
+
+def _same_state(expected: str, presented: str) -> bool:
+    # As bytes: compare_digest raises on a non-ASCII str, and the presented value
+    # comes from whatever the user pasted.
+    return secrets.compare_digest(expected.encode("utf-8"), presented.encode("utf-8"))
+
+
+def extract_auth_code(pasted: str, expected_state: str | None = None) -> str:
     """Return the OAuth authorization code from what the user pasted.
 
     The web UI and the CLI ask for the address the browser lands on after sign-in
@@ -24,6 +50,10 @@ def extract_auth_code(pasted: str) -> str:
     ``error`` (the user refused, or the provider rejected the request), or when a
     URL has no ``code`` — sending such a URL to the provider as the code only
     produces an opaque ``invalid_grant``.
+
+    With ``expected_state``, a URL whose ``state`` is a different value is refused
+    too: it is the redirect of another sign-in, an old one or someone else's
+    (#104). A bare code carries no state, so it is not checked.
     """
     text = (pasted or "").strip()
     if not text:
@@ -34,6 +64,12 @@ def extract_auth_code(pasted: str) -> str:
         return text
 
     params = parse_qs(parts.query)
+    if expected_state is not None and "state" in params:
+        if not _same_state(expected_state, params["state"][0]):
+            raise ValueError(
+                "The pasted URL belongs to a different sign-in. Paste the address "
+                "from the sign-in that you started last, or start again."
+            )
     if "error" in params:
         detail = (params.get("error_description") or params["error"])[0]
         raise ValueError(f"The provider did not grant access: {detail}")

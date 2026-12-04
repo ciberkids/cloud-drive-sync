@@ -579,6 +579,55 @@ Clear stored OAuth credentials and sign out.
 
 ---
 
+### `add_account`
+
+Start the sign-in for a cloud account.
+
+**Params**:
+
+| Field | Type | Description |
+|---|---|---|
+| `provider` | string | `gdrive` (default), `dropbox`, `onedrive`, `nextcloud` or `box` |
+| `headless` | bool | `true` for the flow that needs no browser on the daemon machine |
+| `server_url`, `username`, `app_password`, `ca_bundle` | string | Nextcloud only |
+
+**Response**: one of these.
+
+| `status` | Other fields | Meaning |
+|---|---|---|
+| `"ok"` | `email` | The account is added |
+| `"auth_url"` | `auth_url`, `provider`, `state` | The user must open `auth_url`. Then send the code with `exchange_auth_code` and this `state` |
+| `"error"` | `message` | The sign-in failed |
+
+`state` is a random value for this sign-in only. The daemon keeps the sign-in for 20 minutes, or until its code is exchanged.
+
+---
+
+### `exchange_auth_code`
+
+Finish a sign-in that returned `auth_url`.
+
+**Params**:
+
+| Field | Type | Description |
+|---|---|---|
+| `state` | string | **Required.** The `state` that `add_account` returned |
+| `code` | string | The redirect URL from the browser's address bar, or only the code |
+| `provider` | string | Optional. If you send it, it must be the provider of the sign-in |
+
+**Response**: `{"status": "ok", "email": str}` or `{"status": "error", "message": str}`.
+
+The daemon finds the sign-in by `state`. It takes the provider from the sign-in, not from the request. It refuses these requests before it sends a code to the provider:
+
+- A `state` that no sign-in has. For example, a sign-in that expired or that was already completed.
+- A pasted URL whose `state` parameter is a different value.
+
+A paste without a code does not end the sign-in. You can paste again with the same `state`.
+
+> **NOTE:** Up to v2.7.2, this method took `{provider, code}` and no `state`. A request without `state` now gets an error.
+
+---
+
 ### Web UI account methods
 
 The account behind the web UI's sign-in. These live on the IPC handler because that is where the database is; sessions and cookies are the HTTP front-end's business and never appear here. One account, no roles — see [Signing in to the web UI](Daemon#signing-in-to-the-web-ui).
@@ -874,7 +923,7 @@ The Tauri React frontend calls these commands via `invoke()`. The Rust backend p
 | `get_conflicts` | — | `ConflictRecord[]` | Get unresolved conflicts |
 | `start_auth` | — | `unknown` | Start OAuth flow |
 | `add_account` | `request: {provider, headless?, server_url?, username?, app_password?, ca_bundle?}` | `unknown` | Add an account. The keys in `request` are the same as in the body of `POST /api/accounts` |
-| `exchange_auth_code` | `provider: string`, `code: string` | `unknown` | Send the pasted redirect URL or code. This is the second step of a sign-in that returned `auth_url` |
+| `exchange_auth_code` | `provider: string`, `code: string`, `state: string` | `unknown` | Send the pasted redirect URL or code, with the `state` that `add_account` returned. This is the second step of a sign-in that returned `auth_url` |
 | `logout` | — | — | Clear credentials |
 | `connect_daemon` | — | — | Reconnect to daemon socket |
 | `set_sync_mode` | `pairId: string`, `syncMode: string` | — | Change sync direction for a pair |

@@ -235,8 +235,8 @@ export async function addAccount(provider?: string, extra?: Record<string, strin
   return post("accounts", { provider: provider || "gdrive", headless: true, ...extra });
 }
 
-export async function exchangeAuthCode(provider: string, code: string): Promise<unknown> {
-  return post("accounts/auth-code", { provider, code });
+export async function exchangeAuthCode(provider: string, code: string, state?: string): Promise<unknown> {
+  return post("accounts/auth-code", { provider, code, state });
 }
 
 export async function removeAccount(email: string, provider?: string): Promise<void> {

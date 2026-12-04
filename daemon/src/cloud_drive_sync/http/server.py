@@ -603,36 +603,69 @@ class HttpServer:
     async def _list_accounts(self, req): return self._json(await self._rpc("list_accounts"))
     async def _add_account(self, req): return self._json(await self._rpc("add_account", await self._body(req)))
     async def _exchange_auth_code(self, req): return self._json(await self._rpc("exchange_auth_code", await self._body(req)))
+    @staticmethod
+    def _callback_page(title: str, detail: str, *, ok: bool, status: int = 200):
+        """The page the browser shows after a provider redirects to the callback.
+
+        Everything echoed is escaped: the query string is anyone's, and this page
+        runs on the daemon's origin, where the web UI's session cookie lives.
+        """
+        color = "#30d158" if ok else "#ff453a"
+        close = "<script>setTimeout(()=>window.close(),3000)</script>" if ok else ""
+        return web.Response(
+            text=f"<html><body style='background:#1c1c1e;color:{color};font-family:sans-serif;padding:40px;text-align:center'>"
+                 f"<h2>{html.escape(title)}</h2><p>{detail}</p>"
+                 f"<p>You can close this tab.</p>{close}</body></html>",
+            content_type="text/html",
+            status=status,
+        )
+
     async def _oauth_callback(self, req):
-        """OAuth redirect callback — Google redirects here with ?code=..."""
+        """OAuth redirect callback: the provider redirects here with ?code=…&state=….
+
+        ``state`` must be the random value of a sign-in that is waiting. It used to
+        be the provider name, so any page that made the browser load this URL
+        with its own authorization code attached that account to the daemon: a
+        login CSRF (#104). A request without a matching state is refused before
+        any code is exchanged, and the provider comes from the waiting sign-in.
+        """
         code = req.query.get("code", "")
         error = req.query.get("error", "")
+        state = req.query.get("state", "")
         if error:
-            # Escaped: the query string is anyone's, and this page runs on the
-            # daemon's origin, where the web UI's session cookie lives.
-            return web.Response(
-                text=f"<html><body style='background:#1c1c1e;color:#ff453a;font-family:sans-serif;padding:40px;text-align:center'>"
-                     f"<h2>Authorization Failed</h2><p>{html.escape(error)}</p>"
-                     f"<p>You can close this tab.</p></body></html>",
-                content_type="text/html",
+            return self._callback_page(
+                "Authorization Failed", html.escape(error), ok=False, status=400
             )
         if not code:
-            return web.Response(
-                text="<html><body style='background:#1c1c1e;color:#ff453a;font-family:sans-serif;padding:40px;text-align:center'>"
-                     "<h2>Missing authorization code</h2></body></html>",
-                content_type="text/html",
+            return self._callback_page(
+                "Missing authorization code", "", ok=False, status=400
             )
-        # Exchange the code
-        provider = req.query.get("state", "gdrive")
-        result = await self._rpc("exchange_auth_code", {"provider": provider, "code": code})
-        email = result.get("email", "") if isinstance(result, dict) else ""
-        return web.Response(
-            text=f"<html><body style='background:#1c1c1e;color:#30d158;font-family:sans-serif;padding:40px;text-align:center'>"
-                 f"<h2>Authorization Successful</h2>"
-                 f"<p>Account <strong>{html.escape(str(email))}</strong> has been added.</p>"
-                 f"<p>You can close this tab and return to the dashboard.</p>"
-                 f"<script>setTimeout(()=>window.close(),3000)</script></body></html>",
-            content_type="text/html",
+        if not state:
+            return self._callback_page(
+                "Authorization Failed",
+                "The redirect has no state, so it cannot be matched to a sign-in.",
+                ok=False,
+                status=400,
+            )
+        try:
+            result = await self._rpc(
+                "exchange_auth_code", {"state": state, "code": code, "via_callback": True}
+            )
+        except web.HTTPException:
+            result = None
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            message = result.get("message", "") if isinstance(result, dict) else ""
+            return self._callback_page(
+                "Authorization Failed",
+                html.escape(str(message or "The sign-in could not be completed.")),
+                ok=False,
+                status=400,
+            )
+        email = result.get("email", "")
+        return self._callback_page(
+            "Authorization Successful",
+            f"Account <strong>{html.escape(str(email))}</strong> has been added.",
+            ok=True,
         )
 
     def get_oauth_callback_url(self) -> str:

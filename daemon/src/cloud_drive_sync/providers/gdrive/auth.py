@@ -4,24 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from cloud_drive_sync.providers.base import AuthProvider, CloudClient, extract_auth_code
+from cloud_drive_sync.auth.pending import new_state
+from cloud_drive_sync.providers.base import (
+    AuthProvider,
+    AuthUrlReady,
+    CloudClient,
+    extract_auth_code,
+)
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.gdrive.auth")
 
 
-class _AuthUrlReady(Exception):
-    """Raised when auth URL is ready but code input is needed via HTTP."""
-    def __init__(self, url: str):
-        self.url = url
-        super().__init__(url)
-
-
 class GoogleDriveAuth(AuthProvider):
     """Handles Google Drive OAuth2 authentication."""
-
-    # Pending auth flow for two-step HTTP auth
-    _pending_flow = None
 
     def run_auth_flow(self, headless: bool = False, extra: dict | None = None) -> Any:
         from cloud_drive_sync.auth.oauth import run_oauth_flow
@@ -50,17 +46,21 @@ class GoogleDriveAuth(AuthProvider):
         # Works regardless of reverse proxy, Docker port mapping, or domain.
         flow.redirect_uri = "http://localhost"
 
+        # A random state per sign-in, checked when the code comes back (#104).
+        # The flow sends no PKCE challenge, so the state is what ties the code
+        # to this sign-in.
+        state = new_state()
         auth_uri, _ = flow.authorization_url(
             prompt="consent",
             access_type="offline",
+            state=state,
         )
 
-        # If stdin is not a TTY (e.g., HTTP API, Docker without -it),
-        # store the flow and return the URL for the caller to handle
+        # If stdin is not a TTY (e.g., HTTP API, Docker without -it), hand the
+        # flow to the caller, which holds it until the code comes back.
         if not sys.stdin.isatty():
             log.info("No TTY detected, returning auth URL for two-step flow")
-            GoogleDriveAuth._pending_flow = flow
-            raise _AuthUrlReady(auth_uri)
+            raise AuthUrlReady(auth_uri, flow=flow, state=state)
 
         print(f"\nVisit this URL to authorize:\n\n  {auth_uri}\n")
         print("Sign in, click 'Allow'.")
@@ -70,21 +70,20 @@ class GoogleDriveAuth(AuthProvider):
         response = input("Paste the redirect URL (or just the code): ").strip()
 
         # Accept either the full redirect URL or just the code
-        code = extract_auth_code(response)
+        code = extract_auth_code(response, expected_state=state)
         flow.fetch_token(code=code)
         log.info("OAuth2 headless authorization successful")
         return flow.credentials
 
-    @classmethod
-    def exchange_code(cls, code: str) -> Any:
-        """Complete a pending two-step auth flow by exchanging the code."""
-        if cls._pending_flow is None:
-            raise ValueError("No pending auth flow. Call add_account first.")
-        # Parsed before the flow is consumed: a refused redirect or a paste with no
-        # code leaves the flow pending, so the user can paste again.
-        code = extract_auth_code(code)
-        flow = cls._pending_flow
-        cls._pending_flow = None
+    @staticmethod
+    def exchange_code(code: str, flow: Any, state: str | None = None) -> Any:
+        """Finish a two-step sign-in: exchange the pasted code on its own flow.
+
+        ``flow`` and ``state`` come from the daemon's pending sign-in, not from a
+        class-level slot (#104). Parsing fails before the provider is called, so
+        a refused redirect or a paste with no code leaves the flow usable.
+        """
+        code = extract_auth_code(code, expected_state=state)
         flow.fetch_token(code=code)
         log.info("OAuth2 code exchange successful")
         return flow.credentials

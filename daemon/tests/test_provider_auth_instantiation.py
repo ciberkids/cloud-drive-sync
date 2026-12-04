@@ -70,18 +70,23 @@ class TestAuthProviderInstantiation:
 class TestGoogleDriveAuthTwoStep:
     """Test the two-step auth flow (URL generation + code exchange)."""
 
-    def test_pending_flow_initially_none(self):
+    def test_no_class_level_pending_flow(self):
+        """One slot per provider let a second sign-in overwrite the first, and the
+        callback found the flow by provider name alone (#104). The daemon holds each
+        flow under its own random state now."""
+        from cloud_drive_sync.providers.box.auth import BoxAuth
+        from cloud_drive_sync.providers.dropbox.auth import DropboxAuth
         from cloud_drive_sync.providers.gdrive.auth import GoogleDriveAuth
-        assert GoogleDriveAuth._pending_flow is None
 
-    def test_exchange_code_without_pending_flow_raises(self):
-        from cloud_drive_sync.providers.gdrive.auth import GoogleDriveAuth
-        GoogleDriveAuth._pending_flow = None
-        with pytest.raises(ValueError, match="No pending auth flow"):
-            GoogleDriveAuth.exchange_code("fake-code")
+        for cls in (GoogleDriveAuth, DropboxAuth, BoxAuth):
+            assert not hasattr(cls, "_pending_flow"), cls.__name__
 
     def test_auth_url_ready_exception(self):
-        from cloud_drive_sync.providers.gdrive.auth import _AuthUrlReady
-        exc = _AuthUrlReady("https://example.com/auth")
+        from cloud_drive_sync.providers.base import AuthUrlReady
+
+        flow = object()
+        exc = AuthUrlReady("https://example.com/auth", flow=flow, state="s")
         assert exc.url == "https://example.com/auth"
         assert str(exc) == "https://example.com/auth"
+        assert exc.flow is flow
+        assert exc.state == "s"

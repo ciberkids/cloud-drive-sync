@@ -7,7 +7,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cloud_drive_sync.providers.base import AuthProvider, CloudClient, extract_auth_code
+from cloud_drive_sync.auth.pending import new_state
+from cloud_drive_sync.providers.base import (
+    AuthProvider,
+    AuthUrlReady,
+    CloudClient,
+    extract_auth_code,
+)
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.box.auth")
@@ -16,18 +22,8 @@ _CONFIG_DIR = Path.home() / ".config" / "cloud-drive-sync"
 _BOX_CREDENTIALS_DIR = _CONFIG_DIR / "box"
 
 
-class _AuthUrlReady(Exception):
-    """Raised when auth URL is ready but code input is needed via HTTP."""
-    def __init__(self, url: str):
-        self.url = url
-        super().__init__(url)
-
-
 class BoxAuth(AuthProvider):
     """Handles Box OAuth2 authentication using box-sdk-gen."""
-
-    # Pending auth flow for two-step HTTP auth: stores (oauth, client_id, client_secret)
-    _pending_flow = None
 
     def __init__(
         self,
@@ -61,12 +57,16 @@ class BoxAuth(AuthProvider):
         return client_id, client_secret
 
     def run_auth_flow(self, headless: bool = False, extra: dict | None = None) -> Any:
-        from box_sdk_gen import BoxOAuth, OAuthConfig
+        from box_sdk_gen import BoxOAuth, GetAuthorizeUrlOptions, OAuthConfig
 
         client_id, client_secret = self._get_client_config()
 
         oauth = BoxOAuth(OAuthConfig(client_id=client_id, client_secret=client_secret))
-        auth_url = oauth.get_authorize_url()
+        # A random state per sign-in, checked when the code comes back (#104).
+        # Box uses no PKCE here, so the state is what ties the code to this
+        # sign-in. Without the option, the URL carried no state at all.
+        state = new_state()
+        auth_url = oauth.get_authorize_url(options=GetAuthorizeUrlOptions(state=state))
 
         if headless:
             print(f"Visit this URL to authorize:\n{auth_url}")
@@ -75,25 +75,26 @@ class BoxAuth(AuthProvider):
             webbrowser.open(auth_url)
             print(f"Opened browser for authorization. URL: {auth_url}")
 
-        # No TTY — HTTP API context; return URL for two-step exchange
+        # No TTY — HTTP API context; hand the flow to the caller.
         if not sys.stdin.isatty():
             log.info("No TTY detected, returning auth URL for two-step flow")
-            BoxAuth._pending_flow = (oauth, client_id, client_secret)
-            raise _AuthUrlReady(auth_url)
+            raise AuthUrlReady(auth_url, flow=(oauth, client_id, client_secret), state=state)
 
-        auth_code = extract_auth_code(input("Paste the redirect URL or the code: "))
+        auth_code = extract_auth_code(
+            input("Paste the redirect URL or the code: "), expected_state=state
+        )
         return self._finish(oauth, auth_code, client_id, client_secret)
 
     @classmethod
-    def exchange_code(cls, code: str) -> Any:
-        """Complete a pending two-step auth flow by exchanging the code."""
-        if cls._pending_flow is None:
-            raise ValueError("No pending Box auth flow. Call add_account first.")
-        # Parsed before the flow is consumed: a paste with no code leaves the flow
-        # pending, so the user can paste again instead of starting over.
-        auth_code = extract_auth_code(code)
-        oauth, client_id, client_secret = cls._pending_flow
-        cls._pending_flow = None
+    def exchange_code(cls, code: str, flow: Any, state: str | None = None) -> Any:
+        """Finish a two-step sign-in: exchange the pasted code on its own flow.
+
+        ``flow`` and ``state`` come from the daemon's pending sign-in (#104).
+        Parsing fails before Box is called, so a refused redirect or a paste with
+        no code leaves the flow usable.
+        """
+        auth_code = extract_auth_code(code, expected_state=state)
+        oauth, client_id, client_secret = flow
         return cls._finish(oauth, auth_code, client_id, client_secret)
 
     @staticmethod

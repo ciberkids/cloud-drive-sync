@@ -397,9 +397,14 @@ pub async fn add_account(
 }
 
 /// The daemon's `exchange_auth_code` params: the second step of a paste-the-code
-/// sign-in. The desktop app had no command for it (#101).
-pub fn exchange_auth_code_params(provider: String, code: String) -> Value {
-    json!({ "provider": provider, "code": code })
+/// sign-in. The desktop app had no command for it (#101). `state` is the value
+/// `add_account` returned; the daemon finds the sign-in by it (#104).
+pub fn exchange_auth_code_params(provider: String, code: String, state: Option<String>) -> Value {
+    let mut params = json!({ "provider": provider, "code": code });
+    if let Some(state) = state {
+        params["state"] = json!(state);
+    }
+    params
 }
 
 #[tauri::command]
@@ -407,10 +412,14 @@ pub async fn exchange_auth_code(
     bridge: State<'_, BridgeState>,
     provider: String,
     code: String,
+    state: Option<String>,
 ) -> Result<Value, String> {
     let bridge = bridge.0.lock().await;
     bridge
-        .call("exchange_auth_code", Some(exchange_auth_code_params(provider, code)))
+        .call(
+            "exchange_auth_code",
+            Some(exchange_auth_code_params(provider, code, state)),
+        )
         .await
 }
 
@@ -1012,14 +1021,19 @@ mod tests {
     }
 
     #[test]
-    fn exchange_auth_code_params_carry_the_provider_and_the_code() {
+    fn exchange_auth_code_params_carry_the_provider_the_code_and_the_state() {
         let params = exchange_auth_code_params(
             "box".to_string(),
             "http://localhost:8400/?code=abc".to_string(),
+            Some("s-123".to_string()),
         );
         assert_eq!(
             params,
-            json!({ "provider": "box", "code": "http://localhost:8400/?code=abc" })
+            json!({
+                "provider": "box",
+                "code": "http://localhost:8400/?code=abc",
+                "state": "s-123"
+            })
         );
     }
 

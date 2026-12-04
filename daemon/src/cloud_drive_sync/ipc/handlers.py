@@ -1760,19 +1760,27 @@ class RequestHandler:
         raise TypeError(f"Account {email} not found")
 
     async def _exchange_auth_code(self, params: dict) -> dict:
-        """Complete a two-step auth flow by exchanging the authorization code."""
+        """Complete a two-step auth flow by exchanging the authorization code.
+
+        ``state`` is the value ``add_account`` returned with ``auth_url``. It names
+        the sign-in; the provider comes from that sign-in, so ``provider`` here
+        is only checked (#104).
+        """
         params = params or {}
         code = params.get("code")
-        provider = params.get("provider", "gdrive")
+        state = params.get("state")
+        provider = params.get("provider") or None
         if not code:
             raise TypeError("code is required")
+        if not state or not isinstance(state, str):
+            raise TypeError("state is required: send the state that add_account returned")
+        via_callback = bool(params.get("via_callback"))
 
-        if self._auth_callback:
+        if self._exchange_code_callback:
             import asyncio
             try:
-                # The auth callback with code triggers the exchange path
                 result = await asyncio.to_thread(
-                    self._exchange_code_callback, provider, code
+                    self._exchange_code_callback, state, code, provider, via_callback
                 )
                 if isinstance(result, dict):
                     return result

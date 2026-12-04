@@ -64,6 +64,8 @@ export function AccountManager() {
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [authCode, setAuthCode] = useState("");
   const [authProvider, setAuthProvider] = useState("gdrive");
+  // Names this sign-in on the daemon; sent back with the code (#104).
+  const [authState, setAuthState] = useState<string | undefined>(undefined);
 
   // Credential-form state for non-OAuth providers (e.g. Nextcloud)
   const [ncServerUrl, setNcServerUrl] = useState("");
@@ -97,11 +99,13 @@ export function AccountManager() {
         message?: string;
         auth_url?: string;
         provider?: string;
+        state?: string;
       } | null;
       if (result && result.status === "auth_url" && result.auth_url) {
         // Two-step flow: show auth URL and code input
         setAuthUrl(result.auth_url);
         setAuthProvider(result.provider || selectedProvider);
+        setAuthState(result.state);
         setAuthInProgress(false);
         return;
       }
@@ -125,14 +129,15 @@ export function AccountManager() {
     setAuthMessage(null);
     try {
       const exchangeFn = (ipc as Record<string, unknown>).exchangeAuthCode as
-        | ((provider: string, code: string) => Promise<{ status?: string; email?: string; message?: string }>)
+        | ((provider: string, code: string, state?: string) => Promise<{ status?: string; email?: string; message?: string }>)
         | undefined;
       if (exchangeFn) {
-        const result = await exchangeFn(authProvider, authCode.trim());
+        const result = await exchangeFn(authProvider, authCode.trim(), authState);
         if (result && result.status === "ok") {
           setAuthMessage(`Account added: ${result.email || authProvider}`);
           setAuthUrl(null);
           setAuthCode("");
+          setAuthState(undefined);
           await refreshAccounts();
         } else {
           setAuthMessage(`Failed: ${result?.message || "Unknown error"}`);

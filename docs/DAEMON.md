@@ -549,8 +549,8 @@ Treat a reachable port as equivalent to filesystem access to everything the daem
 |--------|------|-------------|
 | GET | `/api/accounts` | List all accounts |
 | POST | `/api/accounts` | Add a new account (OAuth or Nextcloud credentials) |
-| POST | `/api/accounts/auth-code` | Exchange OAuth authorization code |
-| GET | `/api/accounts/oauth-callback` | OAuth redirect callback handler |
+| POST | `/api/accounts/auth-code` | Exchange OAuth authorization code. Body `{state, code}`: `state` is the value that `POST /api/accounts` returned |
+| GET | `/api/accounts/oauth-callback` | OAuth redirect callback handler. Refuses a request whose `state` is not the state of a waiting sign-in |
 | DELETE | `/api/accounts/{email}` | Remove an account |
 | PUT | `/api/accounts/{email}/max-transfers` | Set per-account max concurrent transfers |
 
@@ -661,10 +661,15 @@ curl http://localhost:8080/api/status
 # List accounts
 curl http://localhost:8080/api/accounts
 
-# Add account (headless)
+# Add account (headless). The answer has auth_url and state
 curl -X POST http://localhost:8080/api/accounts \
   -H "Content-Type: application/json" \
   -d '{"provider": "gdrive", "headless": true}'
+
+# Finish it: open auth_url, then send the redirect URL (or the code) with that state
+curl -X POST http://localhost:8080/api/accounts/auth-code \
+  -H "Content-Type: application/json" \
+  -d '{"state": "<state from the answer>", "code": "http://localhost/?state=...&code=..."}'
 
 # Add a Nextcloud account. ca_bundle is optional: a PEM file on the daemon's
 # machine, for a self-signed server (see Provider-Setup)

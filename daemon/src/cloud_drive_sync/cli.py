@@ -439,7 +439,11 @@ def account_add(
                 "shows, or only the code that the provider shows.\n"
             )
             code = click.prompt("Paste the redirect URL or the code")
-            result = _run_client_call("exchange_auth_code", {"provider": provider, "code": code})
+            # The state names this sign-in on the daemon (#104).
+            result = _run_client_call(
+                "exchange_auth_code",
+                {"state": result.get("state", ""), "provider": provider, "code": code},
+            )
             if isinstance(result, dict) and result.get("status") == "ok":
                 click.echo(f"Account added: {result.get('email', provider)}")
             elif isinstance(result, dict) and result.get("status") == "error":

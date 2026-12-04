@@ -8,28 +8,24 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from cloud_drive_sync.providers.base import AuthProvider, CloudClient, extract_auth_code
+from cloud_drive_sync.providers.base import (
+    AuthProvider,
+    AuthUrlReady,
+    CloudClient,
+    extract_auth_code,
+)
 from cloud_drive_sync.util.logging import get_logger
 
 log = get_logger("providers.dropbox.auth")
+
 
 # Dropbox app key (PKCE flow — no app secret needed for token exchange).
 # Override with DBX_APP_KEY env var to use your own Dropbox application.
 _DEFAULT_APP_KEY = os.environ.get("DBX_APP_KEY", "ch4h2lb0g6k9g42")
 
 
-class _AuthUrlReady(Exception):
-    """Raised when auth URL is ready but code input is needed via HTTP."""
-    def __init__(self, url: str):
-        self.url = url
-        super().__init__(url)
-
-
 class DropboxAuth(AuthProvider):
     """Handles Dropbox OAuth2 PKCE authentication."""
-
-    # Pending auth flow for two-step HTTP auth
-    _pending_flow = None
 
     def __init__(self, app_key: str = "") -> None:
         self._app_key = app_key or _DEFAULT_APP_KEY
@@ -59,25 +55,24 @@ class DropboxAuth(AuthProvider):
         print("2. Click 'Allow' (you might have to log in first)")
         print("3. Copy the authorization code.\n")
 
-        # No TTY — HTTP API context; return URL for two-step exchange
+        # No TTY — HTTP API context; hand the flow to the caller. No state: Dropbox
+        # shows the code on its own page and sends no redirect back.
         if not sys.stdin.isatty():
             log.info("No TTY detected, returning auth URL for two-step flow")
-            DropboxAuth._pending_flow = (auth_flow, self._app_key)
-            raise _AuthUrlReady(authorize_url)
+            raise AuthUrlReady(authorize_url, flow=(auth_flow, self._app_key), state=None)
 
         auth_code = extract_auth_code(input("Enter the authorization code: "))
         return self._finish(auth_flow, auth_code, self._app_key)
 
     @classmethod
-    def exchange_code(cls, code: str) -> Any:
-        """Complete a pending two-step auth flow by exchanging the code."""
-        if cls._pending_flow is None:
-            raise ValueError("No pending Dropbox auth flow. Call add_account first.")
-        # Parsed before the flow is consumed: a paste with no code leaves the flow
-        # pending, so the user can paste again instead of starting over.
-        auth_code = extract_auth_code(code)
-        auth_flow, app_key = cls._pending_flow
-        cls._pending_flow = None
+    def exchange_code(cls, code: str, flow: Any, state: str | None = None) -> Any:
+        """Finish a two-step sign-in: exchange the pasted code on its own flow.
+
+        ``flow`` comes from the daemon's pending sign-in (#104). Parsing fails
+        before Dropbox is called, so a paste with no code leaves the flow usable.
+        """
+        auth_code = extract_auth_code(code, expected_state=state)
+        auth_flow, app_key = flow
         return cls._finish(auth_flow, auth_code, app_key)
 
     @staticmethod

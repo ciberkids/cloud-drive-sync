@@ -129,8 +129,8 @@ export async function addAccount(provider?: string, extra?: Record<string, strin
   });
 }
 
-export async function exchangeAuthCode(provider: string, code: string): Promise<unknown> {
-  return invoke("exchange_auth_code", { provider, code });
+export async function exchangeAuthCode(provider: string, code: string, state?: string): Promise<unknown> {
+  return invoke("exchange_auth_code", { provider, code, state });
 }
 
 export async function removeAccount(email: string, provider?: string): Promise<void> {

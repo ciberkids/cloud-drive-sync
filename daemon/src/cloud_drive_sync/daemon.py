@@ -9,11 +9,12 @@ import signal
 import sys
 from pathlib import Path
 
+from cloud_drive_sync.auth.pending import PendingSignIns
 from cloud_drive_sync.config import Account, Config, SyncPair
 from cloud_drive_sync.db.database import Database
 from cloud_drive_sync.ipc.handlers import RequestHandler
 from cloud_drive_sync.ipc.server import IpcServer
-from cloud_drive_sync.providers.base import CloudClient
+from cloud_drive_sync.providers.base import AuthUrlReady, CloudClient
 from cloud_drive_sync.sync.engine import SyncEngine
 from cloud_drive_sync.util.logging import get_logger, setup_logging
 from cloud_drive_sync.util.paths import ensure_dirs, pid_path
@@ -67,6 +68,9 @@ class Daemon:
         self._ipc_server: IpcServer | None = None
         self._http_server = None
         self._shutdown_event = asyncio.Event()
+        # Sign-ins waiting for their second step, one entry each, keyed by a
+        # random state (#104).
+        self._pending = PendingSignIns()
 
     def _resolve_http_token(self, first_run: bool) -> None:
         """Settle which token the HTTP front-end requires, generating one if new.
@@ -494,141 +498,164 @@ class Daemon:
             # extra carries pre-supplied credentials for non-OAuth providers (e.g. Nextcloud
             # server_url/username/app_password) so no TTY prompt is needed.
             # For OAuth providers (gdrive, dropbox…) extra is ignored.
-            # If no TTY is available (HTTP API / Docker), _AuthUrlReady is raised
-            # with the auth URL — return it so the HTTP client can show it.
+            # If no TTY is available (HTTP API / Docker), AuthUrlReady is raised
+            # with the auth URL and the flow. The flow is held here, under a random
+            # state that the caller sends back with the code (#104).
             try:
                 creds = auth_provider.run_auth_flow(headless=headless, extra=extra)
-            except Exception as auth_exc:
-                if type(auth_exc).__name__ == "_AuthUrlReady":
-                    return {"status": "auth_url", "auth_url": str(auth_exc), "provider": provider}
-                raise
-
-            # Create client from credentials
-            loop = self._loop
-
-            async def _setup():
-                client = await auth_provider.create_client(creds)
-                email = await auth_provider.get_account_email(client)
-                return client, email
-
-            future = asyncio.run_coroutine_threadsafe(_setup(), loop)
-            client, email = future.result(timeout=30)
-
-            # Save credentials
-            auth_provider.save_credentials(creds, email)
-
-            # Add the account to the config, or update the CA file of one that is
-            # already there. A sign-in without a CA file clears it: that sign-in
-            # just succeeded without one.
-            ca_bundle = (creds.get("ca_bundle") or "") if isinstance(creds, dict) else ""
-            existing = next(
-                (a for a in self._config.accounts if a.email == email and a.provider == provider),
-                None,
-            )
-            if existing is None:
-                self._config.accounts.append(
-                    Account(email=email, display_name=email, provider=provider, ca_bundle=ca_bundle)
+            except AuthUrlReady as ready:
+                pending = self._pending.add(
+                    provider,
+                    ready.flow,
+                    state=ready.state,
+                    redirect=ready.state is not None,
                 )
-                self._config.save()
-            elif existing.ca_bundle != ca_bundle:
-                existing.ca_bundle = ca_bundle
-                self._config.save()
+                return {
+                    "status": "auth_url",
+                    "auth_url": ready.url,
+                    "provider": provider,
+                    "state": pending.state,
+                }
 
-            self._log_auth_event("auth", f"Authentication successful ({email})", "success")
-
-            # Initialize or update engine with the new client
-            if self._engine is None and self._db is not None:
-                clients = {f"{provider}:{email}": client}
-                self._engine = SyncEngine(
-                    self._config,
-                    self._db,
-                    client,
-                    clients=clients,
-                )
-                self._handler.set_engine(self._engine)
-                self._handler.set_drive_client(client)
-
-                if self._ipc_server:
-                    self._engine.set_notify_callback(self._ipc_server.notify_all)
-
-                loop.call_soon_threadsafe(
-                    lambda: asyncio.ensure_future(self._start_engine_with_webhooks())
-                )
-                log.info("Sync engine initialized after authentication")
-
-            elif self._engine is not None:
-                self._engine._clients[f"{provider}:{email}"] = client
-                if not self._engine._client:
-                    self._engine._client = client
-
-                self._handler.set_drive_client(client)
-
-                loop.call_soon_threadsafe(
-                    lambda: asyncio.ensure_future(self._restart_engine())
-                )
-                log.info("Added %s account %s, engine restarted", provider, email)
-
-            return {"status": "ok", "email": email}
+            return self._complete_sign_in(provider, auth_provider, creds)
 
         except Exception as exc:
             log.error("Authentication failed: %s", exc)
             self._log_auth_event("auth", f"Authentication failed: {exc}", "error")
             return {"status": "error", "message": str(exc)}
 
-    def _exchange_auth_code(self, provider: str = "gdrive", code: str = "") -> dict:
-        """Complete a two-step auth flow by exchanging the authorization code."""
+    def _complete_sign_in(self, provider: str, auth_provider, creds) -> dict:
+        """Connect, save and register an account whose sign-in just succeeded.
+
+        Shared by the one-step flow, the pasted code and the OAuth callback, which
+        used to carry two copies of this that had drifted apart (the second one
+        lost the CA file and the engine's default client).
+        """
+        loop = self._loop
+
+        async def _setup():
+            client = await auth_provider.create_client(creds)
+            email = await auth_provider.get_account_email(client)
+            return client, email
+
+        future = asyncio.run_coroutine_threadsafe(_setup(), loop)
+        client, email = future.result(timeout=30)
+
+        # Save credentials
+        auth_provider.save_credentials(creds, email)
+
+        # Add the account to the config, or update the CA file of one that is
+        # already there. A sign-in without a CA file clears it: that sign-in
+        # just succeeded without one.
+        ca_bundle = (creds.get("ca_bundle") or "") if isinstance(creds, dict) else ""
+        existing = next(
+            (a for a in self._config.accounts if a.email == email and a.provider == provider),
+            None,
+        )
+        if existing is None:
+            self._config.accounts.append(
+                Account(email=email, display_name=email, provider=provider, ca_bundle=ca_bundle)
+            )
+            self._config.save()
+        elif existing.ca_bundle != ca_bundle:
+            existing.ca_bundle = ca_bundle
+            self._config.save()
+
+        self._log_auth_event("auth", f"Authentication successful ({email})", "success")
+
+        # Initialize or update engine with the new client
+        if self._engine is None and self._db is not None:
+            clients = {f"{provider}:{email}": client}
+            self._engine = SyncEngine(
+                self._config,
+                self._db,
+                client,
+                clients=clients,
+            )
+            self._handler.set_engine(self._engine)
+            self._handler.set_drive_client(client)
+
+            if self._ipc_server:
+                self._engine.set_notify_callback(self._ipc_server.notify_all)
+
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._start_engine_with_webhooks())
+            )
+            log.info("Sync engine initialized after authentication")
+
+        elif self._engine is not None:
+            self._engine._clients[f"{provider}:{email}"] = client
+            if not self._engine._client:
+                self._engine._client = client
+
+            self._handler.set_drive_client(client)
+
+            loop.call_soon_threadsafe(
+                lambda: asyncio.ensure_future(self._restart_engine())
+            )
+            log.info("Added %s account %s, engine restarted", provider, email)
+
+        return {"status": "ok", "email": email}
+
+    def _exchange_auth_code(
+        self,
+        state: str,
+        code: str,
+        provider: str | None = None,
+        via_callback: bool = False,
+    ) -> dict:
+        """Complete a two-step auth flow by exchanging the authorization code.
+
+        ``state`` identifies the sign-in: it is the value ``add_account`` returned,
+        and for a provider that redirects, the one in the redirect URL. A code
+        whose state matches no waiting sign-in is refused before any provider is
+        called, so a forged link cannot attach someone else's account (#104).
+        The provider comes from the waiting sign-in, never from the request.
+        """
         from cloud_drive_sync.providers.registry import get as get_provider
 
+        pending = self._pending.claim(state)
+        if pending is None:
+            return {
+                "status": "error",
+                "message": "No sign-in is waiting for this code. It expired, it was "
+                "already used, or the link is not from this daemon. Start the "
+                "sign-in again.",
+            }
+        if via_callback and not pending.redirect:
+            # Only a provider that sends our state back in a redirect may finish
+            # through the callback. Dropbox sends none.
+            self._pending.release(pending)
+            return {"status": "error", "message": "This sign-in cannot finish through a redirect."}
+        if provider and provider != pending.provider:
+            self._pending.release(pending)
+            return {
+                "status": "error",
+                "message": f"This sign-in is for {pending.provider}, not {provider}.",
+            }
+
         try:
-            entry = get_provider(provider)
-            auth_provider = entry.auth_cls()
+            auth_provider = get_provider(pending.provider).auth_cls()
+            if not hasattr(auth_provider, "exchange_code"):
+                return {
+                    "status": "error",
+                    "message": f"Provider {pending.provider} does not support code exchange",
+                }
+            creds = auth_provider.exchange_code(
+                code, pending.flow, pending.state if pending.redirect else None
+            )
+        except Exception as exc:
+            # The code never reached the provider (a bad paste), or the provider
+            # refused it. Either way the flow can take another code, so it stays.
+            self._pending.release(pending)
+            log.error("Code exchange failed: %s", exc)
+            return {"status": "error", "message": str(exc)}
 
-            # Call the provider's code exchange method
-            if hasattr(auth_provider, "exchange_code"):
-                creds = auth_provider.exchange_code(code)
-            else:
-                return {"status": "error", "message": f"Provider {provider} does not support code exchange"}
-
-            # Complete setup (same as _do_auth after getting creds)
-            loop = self._loop
-
-            async def _setup():
-                client = await auth_provider.create_client(creds)
-                email = await auth_provider.get_account_email(client)
-                return client, email
-
-            future = asyncio.run_coroutine_threadsafe(_setup(), loop)
-            client, email = future.result(timeout=30)
-
-            auth_provider.save_credentials(creds, email)
-
-            if not any(a.email == email and a.provider == provider for a in self._config.accounts):
-                self._config.accounts.append(
-                    Account(email=email, display_name=email, provider=provider)
-                )
-                self._config.save()
-
-            self._log_auth_event("auth", f"Authentication successful ({email})", "success")
-
-            if self._engine is None and self._db is not None:
-                clients = {f"{provider}:{email}": client}
-                self._engine = SyncEngine(self._config, self._db, client, clients=clients)
-                self._handler.set_engine(self._engine)
-                self._handler.set_drive_client(client)
-                if self._ipc_server:
-                    self._engine.set_notify_callback(self._ipc_server.notify_all)
-                loop.call_soon_threadsafe(
-                    lambda: asyncio.ensure_future(self._start_engine_with_webhooks())
-                )
-            elif self._engine is not None:
-                self._engine._clients[f"{provider}:{email}"] = client
-                self._handler.set_drive_client(client)
-                loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._restart_engine()))
-
-            return {"status": "ok", "email": email}
-
+        try:
+            return self._complete_sign_in(pending.provider, auth_provider, creds)
         except Exception as exc:
             log.error("Code exchange failed: %s", exc)
+            self._log_auth_event("auth", f"Authentication failed: {exc}", "error")
             return {"status": "error", "message": str(exc)}
 
     async def _restart_engine(self) -> None:

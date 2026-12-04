@@ -101,31 +101,35 @@ class _FakeDropboxFlow:
 
 
 @pytest.fixture
-def dropbox_flow(monkeypatch):
-    flow = _FakeDropboxFlow()
-    monkeypatch.setattr(DropboxAuth, "_pending_flow", (flow, "app-key"))
-    return flow
+def dropbox_flow():
+    # The flow is handed in by the daemon's pending sign-in now, not read from a
+    # class-level slot (#104).
+    return _FakeDropboxFlow()
 
 
 def test_dropbox_exchange_accepts_a_full_redirect_url(dropbox_flow):
-    creds = DropboxAuth.exchange_code(BOX_URL.replace("AbC123box", "dbx-code"))
+    creds = DropboxAuth.exchange_code(
+        BOX_URL.replace("AbC123box", "dbx-code"), (dropbox_flow, "app-key")
+    )
 
     assert dropbox_flow.codes == ["dbx-code"], "the URL was sent to Dropbox as the code"
     assert creds["refresh_token"] == "rt"
 
 
 def test_dropbox_exchange_still_accepts_a_bare_code(dropbox_flow):
-    DropboxAuth.exchange_code("  dbx-code  ")
+    DropboxAuth.exchange_code("  dbx-code  ", (dropbox_flow, "app-key"))
     assert dropbox_flow.codes == ["dbx-code"]
 
 
 def test_dropbox_a_bad_paste_keeps_the_flow_so_the_user_can_paste_again(dropbox_flow):
     """The code is still valid after a mis-paste; throwing the flow away forced a restart."""
     with pytest.raises(ValueError):
-        DropboxAuth.exchange_code("https://www.dropbox.com/oauth2/authorize_submit")
+        DropboxAuth.exchange_code(
+            "https://www.dropbox.com/oauth2/authorize_submit", (dropbox_flow, "app-key")
+        )
     assert dropbox_flow.codes == [], "a URL with no code reached Dropbox"
 
-    DropboxAuth.exchange_code("dbx-code")
+    DropboxAuth.exchange_code("dbx-code", (dropbox_flow, "app-key"))
     assert dropbox_flow.codes == ["dbx-code"]
 
 
@@ -149,8 +153,9 @@ class _FakeBoxOAuth:
     def __init__(self, *_a, **_k) -> None:
         self.codes: list[str] = []
 
-    def get_authorize_url(self) -> str:
-        return "https://account.box.com/api/oauth2/authorize?client_id=c"
+    def get_authorize_url(self, options=None) -> str:
+        self.state = getattr(options, "state", None)
+        return f"https://account.box.com/api/oauth2/authorize?client_id=c&state={self.state}"
 
     def get_tokens_authorization_code_grant(self, code: str):
         self.codes.append(code)
@@ -158,29 +163,34 @@ class _FakeBoxOAuth:
 
 
 @pytest.fixture
-def box_oauth(monkeypatch):
-    oauth = _FakeBoxOAuth()
-    monkeypatch.setattr(BoxAuth, "_pending_flow", (oauth, "cid", "secret"))
-    return oauth
+def box_oauth():
+    return _FakeBoxOAuth()
+
+
+def _box_flow(oauth):
+    return (oauth, "cid", "secret")
 
 
 def test_box_exchange_accepts_a_full_redirect_url(box_oauth):
-    creds = BoxAuth.exchange_code(BOX_URL)
+    creds = BoxAuth.exchange_code(BOX_URL, _box_flow(box_oauth))
 
     assert box_oauth.codes == ["AbC123box"], "the URL was sent to Box as the code"
     assert creds["client_id"] == "cid"
 
 
 def test_box_exchange_still_accepts_a_bare_code(box_oauth):
-    BoxAuth.exchange_code("AbC123box")
+    BoxAuth.exchange_code("AbC123box", _box_flow(box_oauth))
     assert box_oauth.codes == ["AbC123box"]
 
 
 def test_box_a_refused_redirect_is_reported_and_keeps_the_flow(box_oauth):
     with pytest.raises(ValueError, match="access_denied|did not grant"):
-        BoxAuth.exchange_code("http://localhost:8400/?error=access_denied&state=s")
+        BoxAuth.exchange_code(
+            "http://localhost:8400/?error=access_denied&state=s", _box_flow(box_oauth)
+        )
+    # Nothing reached Box, so the flow can take the next paste. Holding it
+    # between pastes is the daemon's job now (test_bug_oauth_state.py).
     assert box_oauth.codes == []
-    assert BoxAuth._pending_flow is not None
 
 
 def test_box_terminal_prompt_accepts_a_redirect_url(monkeypatch):
@@ -188,9 +198,13 @@ def test_box_terminal_prompt_accepts_a_redirect_url(monkeypatch):
     fake = ModuleType("box_sdk_gen")
     fake.BoxOAuth = lambda *_a, **_k: oauth  # type: ignore[attr-defined]
     fake.OAuthConfig = lambda **_k: None  # type: ignore[attr-defined]
+    fake.GetAuthorizeUrlOptions = SimpleNamespace  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "box_sdk_gen", fake)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
-    monkeypatch.setattr("builtins.input", lambda *_: BOX_URL)
+    # The redirect carries the state this sign-in put in its URL (#104).
+    monkeypatch.setattr(
+        "builtins.input", lambda *_: BOX_URL.replace("box-state", oauth.state)
+    )
 
     BoxAuth(client_id="cid", client_secret="secret").run_auth_flow(headless=True)
 
@@ -210,23 +224,20 @@ class _FakeGoogleFlow:
 
 
 @pytest.fixture
-def google_flow(monkeypatch):
-    flow = _FakeGoogleFlow()
-    monkeypatch.setattr(GoogleDriveAuth, "_pending_flow", flow)
-    return flow
+def google_flow():
+    return _FakeGoogleFlow()
 
 
 def test_google_exchange_decodes_the_code_in_the_url(google_flow):
-    GoogleDriveAuth.exchange_code(GOOGLE_URL)
+    GoogleDriveAuth.exchange_code(GOOGLE_URL, google_flow)
     assert google_flow.codes == ["4/0AfJohX-xyz"]
 
 
 def test_google_a_refused_redirect_is_not_sent_as_the_code(google_flow):
     """The old helper returned the whole URL when it had no ``code``."""
     with pytest.raises(ValueError, match="access_denied|did not grant"):
-        GoogleDriveAuth.exchange_code("http://localhost/?error=access_denied")
+        GoogleDriveAuth.exchange_code("http://localhost/?error=access_denied", google_flow)
     assert google_flow.codes == []
-    assert GoogleDriveAuth._pending_flow is google_flow
 
 
 # ── The CLI prompt says what it accepts ─────────────────────────────────
@@ -242,7 +253,11 @@ def test_the_cli_prompt_asks_for_the_url_or_the_code(monkeypatch):
     def fake(method, params=None):
         calls.append((method, params or {}))
         if method == "add_account":
-            return {"status": "auth_url", "auth_url": "https://example.invalid/auth"}
+            return {
+                "status": "auth_url",
+                "auth_url": "https://example.invalid/auth",
+                "state": "s-1",
+            }
         return {"status": "ok", "email": "a@example.com"}
 
     monkeypatch.setattr(cli_mod, "_run_client_call", fake)
@@ -254,4 +269,8 @@ def test_the_cli_prompt_asks_for_the_url_or_the_code(monkeypatch):
     # The prompt used to ask only for "the authorization code".
     assert "redirect url or the code" in result.output.lower(), result.output
     # The daemon receives what was pasted; it does the parsing for every client.
-    assert calls[-1] == ("exchange_auth_code", {"provider": "box", "code": BOX_URL})
+    # The state names the sign-in on the daemon (#104).
+    assert calls[-1] == (
+        "exchange_auth_code",
+        {"state": "s-1", "provider": "box", "code": BOX_URL},
+    )
