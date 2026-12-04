@@ -519,7 +519,7 @@ cloud-drive-sync deletions list
 # Let a batch proceed, by pair id
 cloud-drive-sync deletions approve 0
 
-# Refuse it; the pair resumes without deleting anything
+# Refuse it; nothing is deleted, and the pair stays paused
 cloud-drive-sync deletions reject 0
 ```
 

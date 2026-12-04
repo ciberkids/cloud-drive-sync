@@ -367,9 +367,10 @@ WRITE_TOOLS: tuple[McpTool, ...] = (
     McpTool(
         "set_delete_failsafe_limit",
         "set_max_deletions",
-        "Change the maximum deletions allowed per sync pass, globally or for one "
-        "pair. Raising it or setting 0 weakens protection against a wiped local "
-        "disk propagating to the cloud, so confirm the user intends that.",
+        "Lower the maximum deletions allowed per sync pass, globally or for one "
+        "pair. Over MCP the limit can only be made stricter: raising it, or 0 "
+        "(which turns delete protection off), must be done by a person in the UI "
+        "or with the CLI.",
         _schema({
             "max_deletions_per_sync": {"type": "integer", "minimum": 0},
             "pair_id": _PAIR_ID,
@@ -440,6 +441,50 @@ def lookup(name: str, allow_writes: bool) -> McpTool:
     raise ToolNotAvailable(f"Unknown tool: {name!r}")
 
 
+async def _refuse_weakening_delete_protection(handler: Any, method: str, args: dict) -> None:
+    """MCP may tighten delete protection, never loosen it (#70).
+
+    resolve_pending_deletions is withheld from MCP so a person decides about a
+    mass deletion. But set_max_deletions with 0, then resume_sync, reached the
+    same end: the next pass deleted with no prompt. So over MCP the limit can only
+    go down, and a pair with a refused deletion batch cannot be resumed.
+    """
+    if method == "set_max_deletions":
+        extra = set(args) - {"max_deletions_per_sync", "pair_id"}
+        if extra:
+            raise RuntimeError(f"Over MCP only max_deletions_per_sync can be set, not {sorted(extra)}")
+        try:
+            value = int(args.get("max_deletions_per_sync"))
+        except (TypeError, ValueError):
+            raise RuntimeError("max_deletions_per_sync must be a whole number") from None
+        current = handler._config.sync.max_deletions_per_sync
+        pair_id = args.get("pair_id")
+        if pair_id is not None:
+            pair = handler._pair_by_id(pair_id)
+            if pair.max_deletions_per_sync is not None:
+                current = pair.max_deletions_per_sync
+        if value <= 0 or (current > 0 and value > current):
+            change = "turn delete protection off" if value <= 0 else f"raise the limit from {current}"
+            raise RuntimeError(
+                f"Over MCP delete protection can only be made stricter, and {value} would {change}. "
+                "A person can change it in Settings → Delete Protection or with the CLI."
+            )
+    elif method == "resume_sync":
+        db = handler._db or (handler._engine._db if handler._engine else None)
+        if db is None:
+            return
+        pair_id = args.get("pair_id")
+        pending = await db.get_pending_deletions(
+            handler._engine_pair_id(pair_id) if pair_id is not None else None
+        )
+        if pending:
+            raise RuntimeError(
+                "A refused deletion batch is waiting for a person to approve or reject it "
+                "(Delete Protection in the UI, or `cloud-drive-sync-daemon deletions`). "
+                "It cannot be resumed over MCP."
+            )
+
+
 async def dispatch(handler: Any, name: str, arguments: dict | None, *, allow_writes: bool) -> Any:
     """Run a tool by delegating to ``RequestHandler``.
 
@@ -447,6 +492,7 @@ async def dispatch(handler: Any, name: str, arguments: dict | None, *, allow_wri
     ``RuntimeError`` carrying the handler's message when the call itself fails.
     """
     tool = lookup(name, allow_writes)
+    await _refuse_weakening_delete_protection(handler, tool.method, arguments or {})
     response = await handler.handle(
         JsonRpcRequest(id=1, method=tool.method, params=arguments or {})
     )

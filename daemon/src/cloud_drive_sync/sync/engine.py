@@ -186,6 +186,12 @@ class PairStatus:
     # deferred meanwhile, so none is replayed over a remote edit it predates.
     catching_up: bool = False
     continuous_started: bool = False
+    # Set when the startup sync was refused (delete fail-safe or an emergency
+    # stop): the next resume re-plans everything instead of catching up (#68).
+    needs_full_sync: bool = False
+    # Remote changes in a batch the gate refused, kept for the next remote pass.
+    # A change token cannot be rewound on every provider, so the changes are kept.
+    deferred_remote: dict[str, RemoteChange] = field(default_factory=dict)
 
     def pause(self) -> None:
         self.paused = True
@@ -504,6 +510,7 @@ class SyncEngine:
             # ask_user conflicts go to the executor to be recorded for a person to
             # decide. resolve() returned None for them, and they were dropped.
             resolved_actions, held = await self._resolve_conflicts(ps, actions, defer_ask_user=True)
+            refused = False
             try:
                 # For upload_only pairs, reconcile remote orphans: files that exist on
                 # remote but no longer locally.  plan_initial_sync with stored_entries may
@@ -543,95 +550,104 @@ class SyncEngine:
                 summary = summarise_actions([], [], conflict_source=actions)
                 if ps.executor:
                     if not await self._may_execute(ps, resolved_actions):
-                        return
-                    failed = await ps.executor.execute_all(resolved_actions)
-                    if failed:
-                        ps.errors.extend(f"Failed: {a.path}" for a in failed)
-                    summary = summarise_actions(
-                        resolved_actions, failed, conflict_source=actions
-                    )
+                        # Refused (#68). This returned here, before the change
+                        # token and the loops below, so the pair never synced again
+                        # until a restart, and approving the block did nothing. Now
+                        # the loops start, paused, and the next resume re-plans.
+                        refused = True
+                        ps.needs_full_sync = True
+                    else:
+                        failed = await ps.executor.execute_all(resolved_actions)
+                        if failed:
+                            ps.errors.extend(f"Failed: {a.path}" for a in failed)
+                        summary = summarise_actions(
+                            resolved_actions, failed, conflict_source=actions
+                        )
             finally:
                 for path in held:
                     ps.executor.release(path)  # type: ignore[union-attr]
-            uploaded = summary["uploaded"]
-            downloaded = summary["downloaded"]
-            mkdirs = summary["mkdirs"]
-            deleted = summary["deleted"]
-            errors = summary["errors"]
-            uploaded_files = summary["files"]["uploaded"]
-            downloaded_files = summary["files"]["downloaded"]
-            deleted_files = summary["files"]["deleted"]
-            conflicted_files = summary["files"]["conflicted"]
-
-            # Prune DB entries for paths that no longer exist on local or remote.
-            # Without this, files_synced accumulates across wipe+resync cycles (#39).
-            known_paths: set[str] = set(local_files.keys()) | {
-                rf.get("relativePath", rf.get("name", "")) for rf in remote_files
-            }
-            known_paths.discard("")
-            await self._db.prune_stale_entries(pair_id, known_paths)
-
-            ps.last_sync = datetime.now(UTC)
-            log.info("Initial sync complete for %s", pair_id)
-
-            # Log sync result
-            total = uploaded + downloaded
-            if errors > 0:
-                parts = []
-                if total > 0:
-                    parts.append(f"{total} file{'s' if total != 1 else ''} transferred")
-                parts.append(f"{errors} error{'s' if errors != 1 else ''}")
-                detail = f"Sync finished with {', '.join(parts)}"
-                await self._db.add_log_entry(SyncLogEntry(
-                    action="sync", path="", pair_id=pair_id,
-                    status="error", detail=detail,
-                ))
-            elif total == 0 and mkdirs == 0:
-                await self._db.add_log_entry(SyncLogEntry(
-                    action="sync", path="", pair_id=pair_id,
-                    status="success", detail="Everything is up to date — nothing to sync",
-                ))
+            if refused:
+                log.warning("Initial sync for %s held; it runs again on resume", pair_id)
             else:
-                parts = []
-                if uploaded > 0:
-                    parts.append(f"{uploaded} uploaded")
-                if downloaded > 0:
-                    parts.append(f"{downloaded} downloaded")
-                if mkdirs > 0:
-                    parts.append(f"{mkdirs} director{'ies' if mkdirs != 1 else 'y'} created")
-                await self._db.add_log_entry(SyncLogEntry(
-                    action="sync", path="", pair_id=pair_id,
-                    status="success", detail=f"Sync complete: {', '.join(parts)}",
-                ))
+                uploaded = summary["uploaded"]
+                downloaded = summary["downloaded"]
+                mkdirs = summary["mkdirs"]
+                deleted = summary["deleted"]
+                errors = summary["errors"]
+                uploaded_files = summary["files"]["uploaded"]
+                downloaded_files = summary["files"]["downloaded"]
+                deleted_files = summary["files"]["deleted"]
+                conflicted_files = summary["files"]["conflicted"]
 
-            # Notify UI.
-            #
-            # Suppressed like the delete_blocked/activity_stopped/activity_resumed
-            # sites (#59). This one used to be bare, and what follows it is
-            # load-bearing: the change-token upsert and _start_continuous below. A
-            # consumer that raised took both out, leaving the pair with no watcher
-            # and no poller until the daemon was restarted -- reported to the user as
-            # "Sync failed" with the consumer's exception attached.
-            if self._notify_callback:
-                with contextlib.suppress(Exception):
-                    await self._notify_callback("sync_complete", {
-                        "pair_id": pair_id,
-                        "uploaded": uploaded,
-                        "downloaded": downloaded,
-                        "mkdirs": mkdirs,
-                        "deleted": deleted,
-                        "errors": errors,
-                        "files": {
-                            "uploaded": uploaded_files,
-                            "downloaded": downloaded_files,
-                            "deleted": deleted_files,
-                            "conflicted": conflicted_files,
-                        },
-                    })
-                    await self._notify_callback("status_changed", {
-                        "pair_id": pair_id,
-                        "status": "idle",
-                    })
+                # Prune DB entries for paths that no longer exist on local or remote.
+                # Without this, files_synced accumulates across wipe+resync cycles (#39).
+                known_paths: set[str] = set(local_files.keys()) | {
+                    rf.get("relativePath", rf.get("name", "")) for rf in remote_files
+                }
+                known_paths.discard("")
+                await self._db.prune_stale_entries(pair_id, known_paths)
+
+                ps.last_sync = datetime.now(UTC)
+                log.info("Initial sync complete for %s", pair_id)
+
+                # Log sync result
+                total = uploaded + downloaded
+                if errors > 0:
+                    parts = []
+                    if total > 0:
+                        parts.append(f"{total} file{'s' if total != 1 else ''} transferred")
+                    parts.append(f"{errors} error{'s' if errors != 1 else ''}")
+                    detail = f"Sync finished with {', '.join(parts)}"
+                    await self._db.add_log_entry(SyncLogEntry(
+                        action="sync", path="", pair_id=pair_id,
+                        status="error", detail=detail,
+                    ))
+                elif total == 0 and mkdirs == 0:
+                    await self._db.add_log_entry(SyncLogEntry(
+                        action="sync", path="", pair_id=pair_id,
+                        status="success", detail="Everything is up to date — nothing to sync",
+                    ))
+                else:
+                    parts = []
+                    if uploaded > 0:
+                        parts.append(f"{uploaded} uploaded")
+                    if downloaded > 0:
+                        parts.append(f"{downloaded} downloaded")
+                    if mkdirs > 0:
+                        parts.append(f"{mkdirs} director{'ies' if mkdirs != 1 else 'y'} created")
+                    await self._db.add_log_entry(SyncLogEntry(
+                        action="sync", path="", pair_id=pair_id,
+                        status="success", detail=f"Sync complete: {', '.join(parts)}",
+                    ))
+
+                # Notify UI.
+                #
+                # Suppressed like the delete_blocked/activity_stopped/activity_resumed
+                # sites (#59). This one used to be bare, and what follows it is
+                # load-bearing: the change-token upsert and _start_continuous below. A
+                # consumer that raised took both out, leaving the pair with no watcher
+                # and no poller until the daemon was restarted -- reported to the user as
+                # "Sync failed" with the consumer's exception attached.
+                if self._notify_callback:
+                    with contextlib.suppress(Exception):
+                        await self._notify_callback("sync_complete", {
+                            "pair_id": pair_id,
+                            "uploaded": uploaded,
+                            "downloaded": downloaded,
+                            "mkdirs": mkdirs,
+                            "deleted": deleted,
+                            "errors": errors,
+                            "files": {
+                                "uploaded": uploaded_files,
+                                "downloaded": downloaded_files,
+                                "deleted": deleted_files,
+                                "conflicted": conflicted_files,
+                            },
+                        })
+                        await self._notify_callback("status_changed", {
+                            "pair_id": pair_id,
+                            "status": "idle",
+                        })
 
             # Get change token for future polling
             poller = ps.poller or self._poller
@@ -878,6 +894,10 @@ class SyncEngine:
                 actions = filter_actions_by_mode(actions, ps.pair.sync_mode)
                 if ps.executor:
                     if not await self._may_execute(ps, actions):
+                        # Kept for the resume that an approval or a lifted stop
+                        # makes; dropped, the changes were never planned again (#68).
+                        for change in changes:
+                            ps.defer(change)
                         continue
                     actions, held = await self._resolve_conflicts(ps, actions, defer_ask_user=True)
                     try:
@@ -956,6 +976,7 @@ class SyncEngine:
                          src, dest, strategy, ps.pair.sync_mode)
                 continue
             if not await self._may_execute(ps, actions):
+                ps.defer(mv)  # replayed once the stop is lifted (#68)
                 continue
 
             started = time.monotonic()
@@ -1026,15 +1047,6 @@ class SyncEngine:
         wait rather than assume consent, because waiting costs a delay and
         guessing costs the data.
         """
-        if ps.pair_id in self._delete_overrides:
-            self._delete_overrides.discard(ps.pair_id)
-            log.warning(
-                "Delete fail-safe bypassed for %s this pass — a user approved the "
-                "refused deletions",
-                ps.pair_id,
-            )
-            return True
-
         limit = failsafe.effective_limits(
             self._config.sync.max_deletions_per_sync,
             ps.pair.max_deletions_per_sync,
@@ -1044,6 +1056,18 @@ class SyncEngine:
 
         # Only pay for the tracked count when there are deletions to weigh.
         if not failsafe.only_deletions(actions):
+            return True
+
+        # After the checks above, so an approval is used up by a batch that has
+        # deletions in it: the first unrelated pass, a single upload say, used to
+        # take it, and the approved deletions were blocked again (#68).
+        if ps.pair_id in self._delete_overrides:
+            self._delete_overrides.discard(ps.pair_id)
+            log.warning(
+                "Delete fail-safe bypassed for %s this pass — a user approved the "
+                "refused deletions",
+                ps.pair_id,
+            )
             return True
 
         window = (
@@ -1200,7 +1224,7 @@ class SyncEngine:
                 await self._db.upsert_change_token(
                     ChangeToken(pair_id=ps.pair_id, token=new_token)
                 )
-                if changes:
+                if changes or ps.deferred_remote:
                     summary = await self._process_remote_changes(ps, changes)
                     ps.last_sync = datetime.now(UTC)
                     if summary is not None:
@@ -1219,6 +1243,12 @@ class SyncEngine:
         Returns a summary of what happened, or ``None`` when nothing was attempted --
         so the caller can report a completed pass (#60).
         """
+        if ps.deferred_remote:
+            # A refused batch, kept (#68). A newer change for the same file wins.
+            fresh = {rc.file_id for rc in changes}
+            changes = [rc for fid, rc in ps.deferred_remote.items() if fid not in fresh] + list(changes)
+            ps.deferred_remote.clear()
+
         stored_entries = {e.path: e for e in await self._db.get_all_entries(ps.pair_id)}
 
         # Build path mapping from remote_id -> stored path
@@ -1309,6 +1339,10 @@ class SyncEngine:
         actions = filter_actions_by_mode(actions, ps.pair.sync_mode)
         if ps.executor:
             if not await self._may_execute(ps, actions):
+                # The change token has already moved past these changes, so
+                # dropping them lost them until a restart (#68).
+                for rc in changes:
+                    ps.deferred_remote[rc.file_id] = rc
                 return None
             actions, held = await self._resolve_conflicts(ps, actions, defer_ask_user=True)
             try:
@@ -1736,6 +1770,13 @@ class SyncEngine:
             while not self._stop_event.is_set():
                 if ps.paused:
                     return  # paused again; the next resume catches up
+                if ps.needs_full_sync:
+                    # The startup sync was refused, so nothing it planned ran.
+                    # Re-plan from scratch: the approval, or the lifted stop, applies
+                    # to what is missing now, not to a stale batch.
+                    ps.needs_full_sync = False
+                    await self._initial_sync(ps)
+                    return
                 if await self._poll_remote_once(ps):
                     return
                 await asyncio.sleep(retry)

@@ -1096,84 +1096,132 @@ Those are logged at startup too.
 
 ## Delete Protection
 
-Sync is two-way, so deleting files locally deletes them in the cloud too. That is the intended behaviour right up until the deletion was not intended — a bad `rm -rf`, an external drive unmounted while its mountpoint is still a sync path, a disk failure, or a container recreated with an empty volume. The daemon would see thousands of deletions as user intent and faithfully empty the cloud copy, turning the backup into a mirror of the disaster.
+Sync is two-way. When you delete a local file, the daemon also deletes the remote copy.
 
-The delete fail-safe refuses batches that look like that.
+Sometimes a deletion is not intentional. These are examples:
+
+- A bad `rm -rf`.
+- An external drive that is unmounted while its mountpoint is still a sync path.
+- A disk failure.
+- A container that is recreated with an empty volume.
+
+In these cases, the daemon sees thousands of deletions as your intent. It then deletes the remote copy too. Thus the backup becomes as empty as the local copy.
+
+The delete fail-safe ("the fail-safe" in this section) blocks batches of deletions that look like these cases.
+
+### Three triggers
+
+The fail-safe has three triggers. The first trigger that applies blocks the batch.
+
+**1. Count in a time window.** The limit (`max_deletions_per_sync`) applies to the proposed deletions plus the deletions done in the last `deletion_window_seconds`.
+
+A limit for each sync pass alone does not stop a slow series of small batches. For example, 99 deletions in each sync pass never go above a limit of 100. But many such sync passes can empty the library. With the window, a mass deletion goes above the limit on its first sync pass. A slow series goes above the limit on a later sync pass.
+
+The daemon counts the window from the activity log, not from a counter in memory. Thus the count stays correct after a restart. A counter in memory would start again from zero at each restart. A crash loop would then get a new allowance on each cycle.
+
+Only successful deletions count. Failed deletions do not use the allowance. Each pair has its own allowance.
+
+**2. Ratio of tracked files.** The fail-safe also blocks a sync pass when the deletions are more than **50%** of the tracked files for that pair.
+
+The limit protects a large library. The 50% ratio protects a small library. In a small library, 90 deletions are below any sensible limit. But 90 deletions can be almost all of the files. The ratio alone never blocks a batch of fewer than 10 files.
+
+**3. Direction.** The fail-safe counts local deletions and remote deletions separately. A wiped remote copy can empty the local copy. This is the same risk in the opposite direction. Download-only pairs make this risk possible.
+
+### Settings
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `max_deletions_per_sync` (`[sync]`) | `100` | Cap per direction, counted over the window below |
-| `deletion_window_seconds` (`[sync]`) | `60` | Sliding window the cap applies to. `0` = per sync pass only |
-| `max_deletions_per_sync` (`[[sync.pairs]]`) | inherit | Per-pair override; `0` disables the guard for that pair |
-| `deletion_window_seconds` (`[[sync.pairs]]`) | inherit | Per-pair window override |
+| `max_deletions_per_sync` (`[sync]`) | `100` | Limit for each direction. The fail-safe counts deletions in the window below |
+| `deletion_window_seconds` (`[sync]`) | `60` | Length of the sliding window for the limit. `0` = per sync pass only |
+| `max_deletions_per_sync` (`[[sync.pairs]]`) | inherit | Limit for one pair, instead of the global limit. `0` disables the fail-safe for that pair |
+| `deletion_window_seconds` (`[[sync.pairs]]`) | inherit | Window for one pair, instead of the global window |
 
-All four are editable in **Settings → Delete Protection** (global) and under **Advanced Rules** on each pair. There is no enforced minimum — set the cap to `2` if you want a third deletion inside the window to require confirmation.
+> **CAUTION:** A limit of `0` disables the fail-safe. Then a wiped local copy empties the remote copy, and you get no prompt.
 
-### Three triggers, whichever fires first
+You can change three of the four settings in the UI: the global limit and window in **Settings → Delete Protection**, and the limit for one pair in **Advanced Rules**. The window for one pair has no field in the UI. To set it, edit `config.toml`, or send `deletion_window_seconds` with a `pair_id` to the REST API (see below).
 
-**1. Count over a time window.** The cap applies to the proposed deletions *plus* those already performed in the last `deletion_window_seconds`. A per-pass cap alone is defeated by a slow drip: 99 deletions per pass never trips a limit of 100, but repeated it still empties the library. Counting the window closes that — a mass delete breaches on its first pass, a drip on its Nth.
+There is no minimum limit. To make the third deletion in the window require confirmation, set the limit to `2`.
 
-The window is counted from the activity log, not from an in-memory counter, so it **survives a restart**. An in-memory count would reset on restart, and a crash-loop would hand a fresh allowance every cycle. Only deletions that actually succeeded count; failed attempts do not consume the allowance, and each pair has its own.
-
-**2. Share of tracked files.** A pass is also refused when deletions exceed **50%** of the files tracked for that pair. An absolute count catches a large library; the ratio catches a small one, where 90 deletions is under any sensible count but is nearly everything the user has. Batches under 10 files are never gated by ratio alone.
-
-**3. Direction.** Local and remote are counted separately throughout — a wiped *remote* emptying the local copy is the same threat mirrored, and download-only pairs make it reachable.
-
-### What happens on a breach
-
-1. **Nothing is deleted.** The whole batch is refused, not trimmed.
-2. The pair is **paused**, so the next poll does not retry it.
-3. The refusal is **written to the database**, so restarting the daemon does not resolve it — otherwise a container restart policy would quietly undo the hold.
-4. It appears in the activity log as `delete_blocked`, and the UI shows a banner with the counts and a sample of paths.
-
-Local and remote deletions are counted separately: a wiped *remote* must not be able to empty the local copy either, and download-only pairs make that reachable.
-
-### Resolving a block
-
-In the web UI, the banner offers **Delete them** or **Keep files**. From the command line:
-
-```bash
-# What is blocked, with sample paths
-cloud-drive-sync deletions list
-
-# Allow them — prompts for confirmation first
-cloud-drive-sync deletions approve 0
-
-# Refuse them; the pair stays paused
-cloud-drive-sync deletions reject 0
-```
-
-Via the API:
-
-```bash
-# What is blocked?
-curl -s http://localhost:8080/api/pending-deletions | jq
-
-# Approve — the next pass performs the deletions
-curl -X POST http://localhost:8080/api/pending-deletions/0/resolve \
-  -H 'Content-Type: application/json' -d '{"approve": true}'
-
-# Reject — the pair stays paused and nothing is deleted
-curl -X POST http://localhost:8080/api/pending-deletions/0/resolve \
-  -H 'Content-Type: application/json' -d '{"approve": false}'
-```
-
-Approval is **one-shot**: it lets the next pass through and is then consumed. Approving today's mass delete is not consent for every future one. Approving also does not replay the stored batch — the next pass re-plans, so if you restored the files in the meantime, nothing is deleted.
-
-Changing the limit:
+To change the global limit with the REST API, send this request:
 
 ```bash
 curl -X PUT http://localhost:8080/api/settings/max-deletions \
   -H 'Content-Type: application/json' -d '{"max_deletions_per_sync": 250}'
+```
 
-# Per pair; 0 disables the guard for it
+To change the limit for one pair, add `pair_id` to the request. A limit of `0` disables the fail-safe for that pair.
+
+```bash
 curl -X PUT http://localhost:8080/api/settings/max-deletions \
   -H 'Content-Type: application/json' -d '{"max_deletions_per_sync": 0, "pair_id": "0"}'
 ```
 
-> Setting `0` disables delete protection. A wiped local folder will then empty the cloud copy with no prompt.
+### When the fail-safe blocks a batch
 
-An AI assistant over MCP can *see* blocked batches (`list_pending_deletions`) but cannot approve them — the guard exists to put a human in the loop, so `resolve_pending_deletions` is not exposed as a tool at any permission level.
+1. **The daemon deletes nothing.** It blocks the full batch. It does not make the batch smaller.
+2. The daemon **pauses** the pair. Thus the next poll does not try the batch again.
+3. The daemon **writes the block to the database**, so the banner and the counts stay after a restart. The pause does not stay: after a restart, the startup sync finds the same deletions, and the fail-safe blocks them again. Thus a restart, for example by a container restart policy, does not delete the files.
+4. The activity log shows the block as `delete_blocked`. The UI shows a banner with the counts and some sample paths.
+
+### Resolve a block
+
+> **NOTE:** An approval applies to the next sync pass that has deletions in it. After that sync pass, the approval is no longer valid. An approval of one mass deletion does not approve future mass deletions.
+
+> **NOTE:** An approval does not replay the stored batch. The pair resumes, the daemon gets the remote changes first, and then it plans the deletions again, from what is missing at that time. If you restored the files before you approved, the daemon deletes nothing. If the block happened at startup, the daemon runs the full startup sync again.
+
+In the web UI, the banner shows two buttons: **Delete them** and **Keep files**.
+
+To resolve a block from the command line:
+
+1. Show the blocked batches and some sample paths:
+
+   ```bash
+   cloud-drive-sync deletions list
+   ```
+
+2. Do one of these steps:
+   - To approve the deletions, type this command. The command asks for confirmation before it continues.
+
+     ```bash
+     cloud-drive-sync deletions approve 0
+     ```
+
+   - To reject the deletions, type this command. The pair stays paused.
+
+     ```bash
+     cloud-drive-sync deletions reject 0
+     ```
+
+To resolve a block with the REST API:
+
+1. Show the blocked batches:
+
+   ```bash
+   curl -s http://localhost:8080/api/pending-deletions | jq
+   ```
+
+2. Do one of these steps:
+   - To approve the deletions, send this request. The next sync pass does the deletions.
+
+     ```bash
+     curl -X POST http://localhost:8080/api/pending-deletions/0/resolve \
+       -H 'Content-Type: application/json' -d '{"approve": true}'
+     ```
+
+   - To reject the deletions, send this request. The pair stays paused, and the daemon deletes nothing.
+
+     ```bash
+     curl -X POST http://localhost:8080/api/pending-deletions/0/resolve \
+       -H 'Content-Type: application/json' -d '{"approve": false}'
+     ```
+
+### AI assistants (MCP)
+
+An AI assistant that uses MCP can see blocked batches (`list_pending_deletions`). It cannot approve them. The fail-safe exists to keep a human in the decision. Thus:
+
+- `resolve_pending_deletions` is not available as a tool at any permission level.
+- `set_delete_failsafe_limit` can only make the limit stricter. It refuses `0`, which turns the fail-safe off, and any value above the current limit.
+- `resume_sync` refuses to resume a pair that has a blocked batch. A person must approve or reject the batch first.
 
 ## Logging and Disk Usage
 

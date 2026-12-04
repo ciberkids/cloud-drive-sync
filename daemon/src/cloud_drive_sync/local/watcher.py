@@ -195,7 +195,14 @@ class DirectoryWatcher:
         return self._output_queue
 
     async def start(self) -> None:
-        """Start watching the directory."""
+        """Start watching the directory. A second call while running is a no-op.
+
+        Without that, resuming a pair whose loops had already started (after a
+        refused startup sync, #68) started a second observer, and every event
+        arrived twice.
+        """
+        if self._observer is not None and self._observer.is_alive():
+            return
         loop = asyncio.get_running_loop()
         handler = _EventHandler(self._root, loop, self._raw_queue, self._ignore_hidden, self._ignore_patterns)
         self._observer = (
