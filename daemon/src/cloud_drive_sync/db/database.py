@@ -23,7 +23,7 @@ from cloud_drive_sync.util.paths import db_path
 
 log = get_logger("database")
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # A full VACUUM rewrites the whole database and blocks startup, so it only runs
 # when a meaningful fraction *and* a meaningful absolute amount is wasted. The
@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS conflicts (
     remote_mtime REAL NOT NULL,
     detected_at TEXT NOT NULL,
     resolved INTEGER NOT NULL DEFAULT 0,
-    resolution TEXT
+    resolution TEXT,
+    kind TEXT NOT NULL DEFAULT 'content'
 );
 
 CREATE TABLE IF NOT EXISTS sync_log (
@@ -377,6 +378,19 @@ CREATE TABLE IF NOT EXISTS partial_transfers (
                         "refusing to advance schema_version past it"
                     )
                 log.info("Migrated database to v6: added web_user table")
+            # Migration from v6 -> v7: the kind of a conflict (#72). Checked, like
+            # v6, so the version cannot advance past a column that is missing.
+            if current_version < 7:
+                cursor = await self.db.execute("PRAGMA table_info(conflicts)")
+                columns = {row[1] for row in await cursor.fetchall()}
+                if "kind" not in columns:
+                    await self.db.execute(
+                        "ALTER TABLE conflicts ADD COLUMN kind TEXT NOT NULL DEFAULT 'content'"
+                    )
+                cursor = await self.db.execute("PRAGMA table_info(conflicts)")
+                if "kind" not in {row[1] for row in await cursor.fetchall()}:
+                    raise RuntimeError("v7 migration: conflicts.kind was not added")
+                log.info("Migrated database to v7: added conflicts.kind")
             await self.db.execute(
                 "UPDATE schema_version SET version = ?", (SCHEMA_VERSION,)
             )
@@ -589,8 +603,8 @@ CREATE TABLE IF NOT EXISTS partial_transfers (
         cursor = await self.db.execute(
             """INSERT INTO conflicts
                (path, pair_id, local_md5, remote_md5, local_mtime,
-                remote_mtime, detected_at, resolved, resolution)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                remote_mtime, detected_at, resolved, resolution, kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             conflict.to_row(),
         )
         await self.db.commit()
@@ -600,14 +614,14 @@ CREATE TABLE IF NOT EXISTS partial_transfers (
         if pair_id:
             cursor = await self.db.execute(
                 "SELECT id, path, pair_id, local_md5, remote_md5, local_mtime, "
-                "remote_mtime, detected_at, resolved, resolution "
+                "remote_mtime, detected_at, resolved, resolution, kind "
                 "FROM conflicts WHERE resolved = 0 AND pair_id = ?",
                 (pair_id,),
             )
         else:
             cursor = await self.db.execute(
                 "SELECT id, path, pair_id, local_md5, remote_md5, local_mtime, "
-                "remote_mtime, detected_at, resolved, resolution "
+                "remote_mtime, detected_at, resolved, resolution, kind "
                 "FROM conflicts WHERE resolved = 0"
             )
         rows = await cursor.fetchall()

@@ -755,12 +755,14 @@ class SyncExecutor:
                 pair_id=self._pair_id,
                 local_md5=local_md5 or (entry.local_md5 or ""),
                 remote_md5=remote_hash or (entry.remote_md5 or ""),
+                kind=action.conflict_kind,
             )
             record.id = await self._db.add_conflict(record)
             if self._notify_callback:
                 try:
                     await self._notify_callback("conflict_detected", {
                         "id": record.id,
+                        "kind": record.kind,
                         "path": record.path,
                         "pair_id": record.pair_id,
                         "local_md5": record.local_md5,

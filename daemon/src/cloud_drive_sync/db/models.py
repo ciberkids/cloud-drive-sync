@@ -89,6 +89,10 @@ class ConflictRecord:
     detected_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     resolved: bool = False
     resolution: str | None = None
+    # "content": both copies changed. "deleted_remotely": the remote copy is gone
+    # and the local one is unchanged since the last sync (#72); keep_local uploads
+    # it again, keep_remote deletes it here too.
+    kind: str = "content"
 
     def to_row(self) -> tuple:
         return (
@@ -101,6 +105,7 @@ class ConflictRecord:
             self.detected_at.isoformat(),
             self.resolved,
             self.resolution,
+            self.kind,
         )
 
     @classmethod
@@ -116,6 +121,7 @@ class ConflictRecord:
             detected_at=datetime.fromisoformat(row[7]),
             resolved=bool(row[8]),
             resolution=row[9],
+            kind=(row[10] if len(row) > 10 and row[10] else "content"),
         )
 
 

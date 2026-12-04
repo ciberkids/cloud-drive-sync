@@ -1074,6 +1074,7 @@ class RequestHandler:
         return [
             {
                 "id": c.id,
+                "kind": c.kind,
                 "path": c.path,
                 "pair_id": c.pair_id,
                 "local_md5": c.local_md5,

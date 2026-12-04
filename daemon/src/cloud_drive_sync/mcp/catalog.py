@@ -469,6 +469,18 @@ async def _refuse_weakening_delete_protection(handler: Any, method: str, args: d
                 f"Over MCP delete protection can only be made stricter, and {value} would {change}. "
                 "A person can change it in Settings → Delete Protection or with the CLI."
             )
+    elif method == "resolve_conflict" and args.get("resolution") == "keep_remote":
+        db = handler._db or (handler._engine._db if handler._engine else None)
+        if db is None:
+            return
+        conflict_id = args.get("conflict_id")
+        for c in await db.get_unresolved_conflicts():
+            if str(c.id) == str(conflict_id) and c.kind == "deleted_remotely":
+                raise RuntimeError(
+                    "This conflict asks whether to delete a local file that the remote no "
+                    "longer has. Deleting it is a person's decision: answer it in the UI or "
+                    "with the CLI. Over MCP it can only be kept (keep_local)."
+                )
     elif method == "resume_sync":
         db = handler._db or (handler._engine._db if handler._engine else None)
         if db is None:

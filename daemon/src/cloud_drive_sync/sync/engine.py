@@ -519,6 +519,7 @@ class SyncEngine:
                 hash_field=ps.hash_field,
                 same_content=same_content,
                 hold_conflicts=(ps.pair.conflict_strategy or self._config.sync.conflict_strategy) == "ask_user",
+                incomplete_remote=set(getattr(pair_client, "last_listing_incomplete", None) or ()),
             )
 
             # Apply advanced sync rules
@@ -1717,7 +1718,34 @@ class SyncEngine:
             except Exception:
                 log.debug("Could not read remote metadata for %s", record.path, exc_info=True)
 
-        if resolution == "keep_local":
+        if record.kind == "deleted_remotely":
+            # The remote copy is gone. keep_both keeps the only copy there is.
+            if not local_path.is_file():
+                return {"status": "failed", "conflict_id": conflict_id, "detail": "the local copy no longer exists"}
+            st = local_path.stat()
+            local_md5 = await md5_hash(local_path)
+            if resolution == "keep_remote":
+                if entry is None or entry.local_md5 != local_md5:
+                    return {
+                        "status": "failed",
+                        "conflict_id": conflict_id,
+                        "detail": "the local file changed since the question was asked; it was not deleted",
+                    }
+                action = SyncAction(
+                    ActionType.DELETE_LOCAL,
+                    record.path,
+                    stored_entry=entry,
+                    reason="deleted on the remote; the user chose to delete it here too",
+                )
+            else:
+                # A new remote file: the stored id names the deleted one.
+                action = SyncAction(
+                    ActionType.UPLOAD,
+                    record.path,
+                    local_info=LocalFileInfo(md5=local_md5, mtime=st.st_mtime, size=st.st_size),
+                    reason="deleted on the remote; the user chose to keep it",
+                )
+        elif resolution == "keep_local":
             if not local_path.is_file():
                 return {"status": "failed", "conflict_id": conflict_id, "detail": "the local copy no longer exists"}
             st = local_path.stat()
@@ -1742,7 +1770,7 @@ class SyncEngine:
 
         if not await self._may_execute(ps, [action]):
             return {"status": "blocked", "conflict_id": conflict_id}
-        held = record.path if resolution == "keep_both" else None
+        held = record.path if resolution == "keep_both" and record.kind == "content" else None
         try:
             if held:
                 ps.executor.hold(held)

@@ -905,7 +905,12 @@ def conflicts():
             click.echo("No unresolved conflicts.")
             return
         for c in items:
-            click.echo(f"  [{c['id']}] {c['path']} (detected {c.get('detected_at', 'unknown')})")
+            if c.get("kind") == "deleted_remotely":
+                # keep_local uploads it again; keep_remote deletes it here too.
+                what = "deleted on the remote: keep_local keeps it, keep_remote deletes it here too"
+            else:
+                what = "changed on both sides"
+            click.echo(f"  [{c['id']}] {c['path']} ({what}; detected {c.get('detected_at', 'unknown')})")
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)
@@ -915,7 +920,11 @@ def conflicts():
 @click.argument("conflict_id")
 @click.argument("resolution", type=click.Choice(["keep_local", "keep_remote", "keep_both"]))
 def resolve(conflict_id: str, resolution: str):
-    """Resolve a sync conflict."""
+    """Resolve a sync conflict.
+
+    For a file deleted on the remote, keep_local (or keep_both) uploads it again
+    and keep_remote deletes the local copy too.
+    """
     try:
         _run_client_call("resolve_conflict", {"conflict_id": conflict_id, "resolution": resolution})
         click.echo(f"Conflict {conflict_id} resolved with: {resolution}")

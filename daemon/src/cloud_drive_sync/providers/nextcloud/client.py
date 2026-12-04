@@ -410,6 +410,10 @@ class NextcloudClient(CloudClient):
         so the engine can create it and retry. 404s on subfolders are silently
         skipped (existing behaviour).
         """
+        if _is_root:
+            # Folders whose contents could not be read. The engine must not take
+            # what is missing under them as deleted on the remote (#72).
+            self.last_listing_incomplete: set[str] = set()
         try:
             items = await self.list_all_files(folder_id)
         except Exception as e:
@@ -419,6 +423,7 @@ class NextcloudClient(CloudClient):
                         f"Remote root folder not found: {folder_id}"
                     ) from e
                 log.warning("Skipping inaccessible Nextcloud folder %r (404)", folder_id)
+                self.last_listing_incomplete.add(prefix)
                 return []
             raise
         result: list[dict[str, Any]] = []
@@ -433,6 +438,7 @@ class NextcloudClient(CloudClient):
                 except Exception as e:
                     if getattr(e, "status_code", None) == 404:
                         log.warning("Skipping inaccessible Nextcloud subfolder %r (404)", rel)
+                        self.last_listing_incomplete.add(rel)
                     else:
                         raise
             else:

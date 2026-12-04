@@ -185,7 +185,7 @@ Global sync behavior. All settings here can be overridden per pair where noted.
 |---|---|
 | `"keep_both"` | Keep both. The local version is copied to `name_conflict_YYYYMMDD_HHMMSS.ext`, and the remote version gets the original name. Conflict copies are not synced. Default. |
 | `"newest_wins"` | Keep whichever version has the most recent modification time; discard the other. |
-| `"ask_user"` | Pause the conflict for manual resolution. Visible in the UI under Conflicts and via `cloud-drive-sync conflicts`. |
+| `"ask_user"` | Do nothing to the file, and ask you. The question is in the UI under Conflicts, and with `cloud-drive-sync conflicts`. The daemon also asks about a file that was deleted on the remote while it was stopped, instead of uploading it again. |
 | `"local_wins"` | Always keep the local copy; discard the remote change. |
 | `"remote_wins"` | Always keep the remote copy; discard the local change. |
 

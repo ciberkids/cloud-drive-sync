@@ -186,7 +186,9 @@ At the next start, the daemon compares each file with the version it last synced
 | The file was edited on both sides | It is a conflict. The conflict strategy decides. If the two copies are the same, nothing happens. |
 | You deleted a file locally | The daemon moves the remote copy to the remote trash. [Delete protection](#delete-protection) applies. |
 | You deleted a file locally, and it was edited on the remote | The daemon downloads the remote version. It does not delete the remote edit. |
-| The file was deleted on the remote | The daemon uploads your local copy again. |
+| The file was deleted on the remote | The daemon uploads your local copy again. With the `ask_user` strategy, it asks you instead: the file appears in the Conflicts list, and you keep it (it is uploaded again) or delete it here too. |
+| You renamed or deleted a folder locally | The daemon moves or deletes its files on the remote. Then it deletes the remote folder, if nothing else is left in it. A folder that still holds a remote file the daemon has not synced is kept. |
+| A folder was deleted on the remote | The daemon creates it again and uploads its files. With `ask_user`, it asks you about each file, as above. |
 
 For Dropbox, OneDrive and Box, the daemon compares the files with each provider's own hash. In v2.7.1 and earlier, a file present on both sides was not compared at all for these providers, so changes made while stopped were synced only when the file changed again.
 
@@ -194,7 +196,8 @@ For Dropbox, OneDrive and Box, the daemon compares the files with each provider'
 
 - **`download_only` pairs:** local renames are not sent to the remote, as with every other local change.
 - **`remote_wins` strategy:** the daemon undoes a local file rename. It deletes the renamed local copy and downloads the file again under its remote name. It does not undo a local folder rename, and the remote folder keeps its old name.
-- **Changes made while the daemon is stopped** are found by the full scan at the next start. A renamed file is moved, as above. A renamed folder is synced as a new folder, and its files are moved into it. The old, empty folder stays on the remote.
+- **Changes made while the daemon is stopped** are found by the full scan at the next start, as described above. A renamed file or folder is moved. Up to v2.7.2, a folder renamed while stopped left an empty folder under the old name on the remote, and created it again locally.
+- **A listing the daemon could not read completely** (for example a Nextcloud subfolder that answers 404): nothing under that folder is taken as deleted on the remote. Its tracked files are left as they are until the folder can be read again.
 - **Emergency stop** (`stop-activity`) stops the watcher. Local changes made during the stop are synced at the next start. A remote change to such a file is a conflict, as described above. It does not overwrite the local edit.
 - **No periodic rescan.** Between starts, the daemon relies on these change notifications. A change that the operating system does not report is synced at the next start.
 - **A folder renamed several times in quick succession** (A to B, then B to C) is moved once, from A to C, when the operating system reports the renames as moves. On Linux it does. On macOS and Windows, two renames within about a second can arrive as a deletion and a new folder: the folder is then uploaded again as C, and on macOS the old folder stays on the remote.

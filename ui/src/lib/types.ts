@@ -110,6 +110,8 @@ export interface SyncPair {
 
 export interface ConflictRecord {
   id: string;
+  /** "deleted_remotely": the remote copy is gone and the local one is unchanged. */
+  kind?: "content" | "deleted_remotely";
   path: string;
   local_mtime: string;
   remote_mtime: string;

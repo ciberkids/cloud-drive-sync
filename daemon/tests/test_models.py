@@ -103,8 +103,19 @@ class TestConflictRecord:
         # to_row doesn't include id
         assert row == (
             "conflict.txt", "p0", "aaa", "bbb",
-            100.0, 200.0, dt.isoformat(), False, None,
+            100.0, 200.0, dt.isoformat(), False, None, "content",
         )
+
+    def test_a_row_from_before_v7_reads_as_a_content_conflict(self):
+        """Rows without the kind column (schema v6) are content conflicts."""
+        dt = datetime(2025, 3, 1, tzinfo=UTC)
+        row = (10, "c.txt", "p0", "a", "b", 0.0, 0.0, dt.isoformat(), 0, None)
+        assert ConflictRecord.from_row(row).kind == "content"
+
+    def test_the_kind_round_trips(self):
+        dt = datetime(2025, 3, 1, tzinfo=UTC)
+        row = (10, "c.txt", "p0", "a", "", 0.0, 0.0, dt.isoformat(), 0, None, "deleted_remotely")
+        assert ConflictRecord.from_row(row).kind == "deleted_remotely"
 
     def test_from_row_roundtrip(self):
         dt = datetime(2025, 3, 1, tzinfo=UTC)

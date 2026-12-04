@@ -95,6 +95,8 @@ class SyncAction:
     # Set by the executor on a folder DELETE_LOCAL: the files it did not delete
     # because they were not a synced copy, for the engine to upload again.
     kept: list[str] = field(default_factory=list)
+    # For a CONFLICT: what a person is asked. See ConflictRecord.kind.
+    conflict_kind: str = "content"
 
 
 def detect_moves(actions: list[SyncAction]) -> list[SyncAction]:
@@ -190,6 +192,55 @@ def needs_content_check(local: LocalFileInfo, remote_hash: str | None, stored: S
     return local.md5 != stored.local_md5 and remote_hash != stored.remote_md5
 
 
+def _under_any(path: str, folders: set[str] | frozenset[str]) -> bool:
+    return any(path == f or path.startswith(f + "/") for f in folders)
+
+
+def _delete_emptied_remote_folders(
+    actions: list[SyncAction],
+    remote_by_path: dict[str, dict[str, Any]],
+    stored_entries: dict[str, SyncEntry],
+    folder_mime: str,
+) -> list[SyncAction]:
+    """Delete a remote folder the user removed locally, once it holds nothing (#72).
+
+    A folder renamed or deleted while the daemon was stopped stayed on the
+    remote, empty, and was also created again locally. Here the remote folder is
+    deleted instead, but only when every remote item under it leaves in this same
+    plan (moved out, or deleted). Anything that stays, a remote edit being
+    downloaded, a file the daemon never saw, keeps the folder.
+    """
+    recreate = {
+        a.path for a in actions
+        if a.action == ActionType.MKDIR and a.remote_info is not None and a.path in stored_entries
+    }
+    if not recreate:
+        return actions
+    leaving = {a.path for a in actions if a.action in (ActionType.DELETE_REMOTE, ActionType.MOVE)}
+    emptied: set[str] = set()
+    # Deepest first, so a folder emptied of its emptied subfolders counts as empty.
+    for folder in sorted(recreate, key=lambda p: p.count("/"), reverse=True):
+        inside = [p for p in remote_by_path if p.startswith(folder + "/")]
+        if all(p in leaving or p in emptied for p in inside):
+            emptied.add(folder)
+    if not emptied:
+        return actions
+    result: list[SyncAction] = []
+    for a in actions:
+        if a.action == ActionType.MKDIR and a.path in emptied:
+            result.append(SyncAction(
+                ActionType.DELETE_REMOTE,
+                a.path,
+                remote_info=a.remote_info,
+                stored_entry=stored_entries[a.path],
+                is_directory=True,
+                reason="folder removed locally since the last sync; empty on the remote",
+            ))
+        else:
+            result.append(a)
+    return result
+
+
 def plan_initial_sync(
     local_files: dict[str, LocalFileInfo],
     remote_files: list[dict[str, Any]],
@@ -202,6 +253,7 @@ def plan_initial_sync(
     hash_field: str = "md5Checksum",
     same_content: dict[str, bool] | None = None,
     hold_conflicts: bool = False,
+    incomplete_remote: set[str] | frozenset[str] = frozenset(),
 ) -> list[SyncAction]:
     """Plan actions for the very first sync (no stored state).
 
@@ -230,7 +282,11 @@ def plan_initial_sync(
             the two copies hold the same bytes, by the provider's own algorithm.
             The engine computes it, since it needs the file. Without it, MD5
             providers compare ``local.md5`` directly; others plan a conflict.
-        hold_conflicts: An ask_user pair: a file marked CONFLICT is left alone.
+        hold_conflicts: An ask_user pair: a file marked CONFLICT is left alone,
+            and a file the remote no longer has, unchanged here since the last
+            sync, is asked about instead of being uploaded again (#72).
+        incomplete_remote: Remote folders the listing could not read. Nothing
+            under them is taken as deleted on the remote.
 
     #76: a file changed on one side only, while the daemon was stopped, is an
     upload or a download, not a conflict. A file deleted locally but changed
@@ -262,8 +318,37 @@ def plan_initial_sync(
         remote = remote_by_path.get(path)
 
         if local and not remote:
+            stored = stored_entries.get(path) if stored_entries else None
+            if stored is not None and _under_any(path, incomplete_remote):
+                # Its remote folder could not be listed: missing is not deleted,
+                # and uploading into a folder the server refused fails anyway.
+                actions.append(SyncAction(ActionType.NOOP, path, reason="remote folder could not be listed"))
+                continue
+            # Gone from the remote since the last sync, by a listing we trust: a
+            # non-empty one that read this path's folder. Absence is weaker
+            # evidence than a change event, so on an ask_user pair a person
+            # decides; the other strategies upload it again, as before.
+            gone_remotely = (
+                hold_conflicts
+                and stored is not None
+                and bool(stored.remote_id)
+                and bool(remote_files)
+                and not _under_any(path, incomplete_remote)
+            )
             if local.is_dir:
-                actions.append(SyncAction(ActionType.MKDIR, path, local_info=local, reason="local directory"))
+                if gone_remotely:
+                    actions.append(SyncAction(ActionType.NOOP, path, reason="folder deleted on the remote; its files are asked about"))
+                else:
+                    actions.append(SyncAction(ActionType.MKDIR, path, local_info=local, reason="local directory"))
+            elif gone_remotely and stored.local_md5 and local.md5 == stored.local_md5:
+                actions.append(SyncAction(
+                    ActionType.CONFLICT,
+                    path,
+                    local_info=local,
+                    stored_entry=stored,
+                    reason="deleted on the remote since the last sync",
+                    conflict_kind="deleted_remotely",
+                ))
             else:
                 actions.append(SyncAction(ActionType.UPLOAD, path, local_info=local, reason="local only"))
         elif remote and not local:
@@ -384,6 +469,8 @@ def plan_initial_sync(
                 )
 
     actions = detect_moves(actions)
+    if stored_entries and local_files:
+        actions = _delete_emptied_remote_folders(actions, remote_by_path, stored_entries, fm)
 
     log.info(
         "Initial plan: %d uploads, %d downloads, %d mkdir, %d moves, %d conflicts, %d noop",
