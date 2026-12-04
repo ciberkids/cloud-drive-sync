@@ -384,8 +384,8 @@ class HttpServer:
                     "error": "unavailable",
                     "detail": (
                         "This daemon has no access token, so an account cannot be "
-                        "created from the browser. Run 'cloud-drive-sync user set "
-                        "<name>' on the host instead."
+                        "created from the browser. Run 'cloud-drive-sync-daemon user "
+                        "set <name>' on the host instead."
                     ),
                 },
                 status=403,

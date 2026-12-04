@@ -1,12 +1,12 @@
 {
-  "version": "0.2.0",
+  "version": "2.7.1",
   "description": "Multi-cloud bidirectional file sync",
   "homepage": "https://github.com/ciberkids/cloud-drive-sync",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ciberkids/cloud-drive-sync/releases/download/v0.2.0/Cloud.Drive.Sync_0.2.0_x64-setup.exe",
-      "hash": ""
+      "url": "https://github.com/ciberkids/cloud-drive-sync/releases/download/v2.7.1/Cloud.Drive.Sync_2.7.1_x64-setup.exe",
+      "hash": "b2f5fe9c6c545ec176b431a6531ad704cab21b9ac9d5875d37d98ad764aa8633"
     }
   },
   "bin": "Cloud Drive Sync\\cloud-drive-sync-ui.exe",

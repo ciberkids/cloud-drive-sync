@@ -170,8 +170,9 @@ def require_authentication(token: str | None, *, account: bool = False) -> None:
             "Webhook configuration requires authentication to be enabled. This "
             "daemon has no HTTP token and no web UI account, so the API is "
             "reachable without credentials — and a webhook can send your file "
-            "activity to any host. Set a token ('cloud-drive-sync gen-token') or "
-            "create an account ('cloud-drive-sync user set <name>'), then retry."
+            "activity to any host. Set a token ('cloud-drive-sync-daemon gen-token') "
+            "or create an account ('cloud-drive-sync-daemon user set <name>'), then "
+            "retry."
         )
 
 

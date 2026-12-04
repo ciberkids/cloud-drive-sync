@@ -654,8 +654,8 @@ def deletions_list():
                 click.echo(f"    … and {extra} more")
             click.echo(f"    blocked at {item.get('created_at', '?')}")
         click.echo()
-        click.echo("Approve with:  cloud-drive-sync deletions approve <pair_id>")
-        click.echo("Reject with:   cloud-drive-sync deletions reject <pair_id>")
+        click.echo("Approve with:  cloud-drive-sync-daemon deletions approve <pair_id>")
+        click.echo("Reject with:   cloud-drive-sync-daemon deletions reject <pair_id>")
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
         sys.exit(1)

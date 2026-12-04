@@ -508,7 +508,9 @@ def test_neither_credential_still_warns(caplog):
         )
 
     assert "NO AUTHENTICATION" in caplog.text
-    assert "user set" in caplog.text, "the warning should say how to fix it"
+    # The full command: `cloud-drive-sync` is not installed, the package's script is
+    # `cloud-drive-sync-daemon` (#80).
+    assert "cloud-drive-sync-daemon user set" in caplog.text, "the warning should say how to fix it"
 
 
 # ── Non-ASCII credentials ───────────────────────────────────────────

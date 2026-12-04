@@ -18,11 +18,14 @@ The script does these steps:
 
 1. It installs the standalone daemon as `~/.local/bin/cloud-drive-sync-daemon`.
 2. It installs the desktop UI:
-   - Fedora, RHEL, CentOS, Rocky Linux: the `.rpm` package.
+   - Fedora, RHEL, CentOS, Rocky Linux, AlmaLinux: the `.rpm` package.
    - Debian, Ubuntu, Pop!_OS, Linux Mint: the `.deb` package.
-   - All other distributions, openSUSE and AlmaLinux included: the AppImage, as `~/.local/bin/cloud-drive-sync-ui.AppImage`.
+   - A distribution whose `ID_LIKE` value in `/etc/os-release` names one of the distributions above, for example Oracle Linux or elementary OS: the package of that distribution.
+   - All other distributions, openSUSE included: the AppImage, as `~/.local/bin/cloud-drive-sync-ui.AppImage`. The AppImage adds no command and no menu entry. To start the UI, run this file.
 3. It installs the systemd user service `cloud-drive-sync-daemon` in `~/.config/systemd/user/` and enables it. This service runs the daemon from `~/.local/bin`.
 4. It warns you if `~/.local/bin` is not on your `PATH`.
+
+The script is for Linux on x86_64 only, because the release has Linux builds for x86_64 only. On a different platform, the script stops with an error before it downloads a file.
 
 The script does not start the daemon. To start it, type:
 

@@ -129,7 +129,7 @@ def warn_if_exposed(
         "%s on %s:%d has NO AUTHENTICATION and is reachable from the network. "
         "Anyone who can connect can add or remove cloud accounts, change where data "
         "syncs, and switch off delete protection. Set a token, create a web UI "
-        "account ('cloud-drive-sync user set <name>'), or bind it to 127.0.0.1 "
+        "account ('cloud-drive-sync-daemon user set <name>'), or bind it to 127.0.0.1 "
         "and reach it over an SSH tunnel.",
         name,
         host,

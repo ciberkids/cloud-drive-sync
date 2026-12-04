@@ -253,7 +253,8 @@ async def test_setup_is_unavailable_without_a_token(server_factory):
     )
 
     assert resp.status == 403
-    assert "user set" in (await resp.json())["detail"], "it should say where to go instead"
+    detail = (await resp.json())["detail"]
+    assert "cloud-drive-sync-daemon user set" in detail, "it should name the installed command (#80)"
     assert handler.account is None
 
 

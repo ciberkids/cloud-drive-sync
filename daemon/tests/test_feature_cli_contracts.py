@@ -368,3 +368,60 @@ def test_the_undocumented_allowlist_has_no_stale_entries(runner):
     available = set(cli_mod.cli.commands)
     stale = UNDOCUMENTED_BY_DESIGN - available
     assert not stale, f"UNDOCUMENTED_BY_DESIGN names commands that no longer exist: {sorted(stale)}"
+
+
+# ── Messages name the command that is installed ─────────────────────────
+
+
+def test_messages_name_the_installed_command():
+    """A "run X to fix this" message must name a command the user has (#80).
+
+    The package installs one command, ``cloud-drive-sync-daemon`` (``[project.scripts]``,
+    and the same name in the Docker image, the standalone binary and the packages). The
+    daemon's messages said ``cloud-drive-sync user set …`` / ``… start`` / ``… gen-token``,
+    which is "command not found" for everyone who follows them.
+
+    Scans every string literal in the package for ``cloud-drive-sync<suffix> <command>``,
+    where ``<command>`` is a real top-level CLI command, and requires the program name to
+    be an installed script. Prose such as "the cloud-drive-sync daemon" is not a command
+    invocation and is not matched.
+    """
+    import ast
+    import pathlib
+    import re
+    import tomllib
+
+    package = pathlib.Path(cli_mod.__file__).resolve().parent
+    pyproject = package.parents[1] / "pyproject.toml"
+    if not pyproject.is_file():  # pragma: no cover - source checkout only
+        pytest.skip("pyproject.toml not present in this layout")
+    scripts = set(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["scripts"])
+    assert "cloud-drive-sync-daemon" in scripts
+
+    commands = set(cli_mod.cli.commands)
+    invocation = re.compile(r"(?<![\w./-])(cloud-drive-sync[\w-]*) ([a-z][\w-]*)")
+    wrong = []
+    for path in sorted(package.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                continue
+            for prog, sub in invocation.findall(node.value):
+                if sub in commands and prog not in scripts:
+                    wrong.append(f"{path.relative_to(package)}:{node.lineno}: '{prog} {sub}'")
+
+    assert not wrong, (
+        f"messages name a command that is not installed (installed: {sorted(scripts)}):\n  "
+        + "\n  ".join(wrong)
+    )
+
+
+def test_deletions_list_names_the_installed_command(runner, fake_daemon):
+    """The approve/reject hints are printed at the moment the user needs to act."""
+    fake_daemon.replies["get_pending_deletions"] = [
+        {"pair_id": "pair_0", "direction": "local", "count": 1, "sample": ["a.txt"], "created_at": "now"}
+    ]
+
+    result = runner.invoke(cli_mod.cli, ["deletions", "list"])
+
+    assert "cloud-drive-sync-daemon deletions approve <pair_id>" in result.output
+    assert "cloud-drive-sync-daemon deletions reject <pair_id>" in result.output

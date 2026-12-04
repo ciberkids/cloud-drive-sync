@@ -26,7 +26,7 @@ class CliClient:
             if not port_file.exists():
                 raise ConnectionError(
                     f"Daemon port file not found at {port_file}. "
-                    "Is the daemon running? Start it with: cloud-drive-sync start"
+                    "Is the daemon running? Start it with: cloud-drive-sync-daemon start"
                 )
             port = int(port_file.read_text().strip())
             self._reader, self._writer = await asyncio.open_connection(host, port)
@@ -39,7 +39,7 @@ class CliClient:
             if not socket_path.exists():
                 raise ConnectionError(
                     f"Daemon socket not found at {socket_path}. "
-                    "Is the daemon running? Start it with: cloud-drive-sync start"
+                    "Is the daemon running? Start it with: cloud-drive-sync-daemon start"
                 )
             self._reader, self._writer = await asyncio.open_unix_connection(
                 str(socket_path)

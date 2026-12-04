@@ -168,7 +168,9 @@ class TestAuthGuard:
         with pytest.raises(WebhookAuthRequired) as excinfo:
             require_http_token(None)
         message = str(excinfo.value)
-        assert "gen-token" in message, "the fix should be named"
+        # With the command that is installed: there is no `cloud-drive-sync` (#80).
+        assert "cloud-drive-sync-daemon gen-token" in message, "the fix should be named"
+        assert "cloud-drive-sync-daemon user set" in message
         assert "any host" in message, "the reason should be stated"
 
 
