@@ -576,11 +576,14 @@ async def test_a_remote_folder_deletion_keeps_unsynced_files_inside_it(running: 
     )
 
     await engine.resume_pair("pair_0")
-    await _until(lambda: _read(running.remote / "brand-new.txt") == "never uploaded",
+    # The mock copies the bytes before it registers the file, so wait for the
+    # entry, not the bytes: on a slow runner the test saw one without the other.
+    await _until(lambda: "brand-new.txt" in running.live_files()
+                 and _read(running.remote / "brand-new.txt") == "never uploaded",
                  "the never-uploaded file was not uploaded after the folder deletion")
     await _until(lambda: _read(running.remote / "inner.txt") == "edited, not synced",
                  "the unsynced edit was not uploaded after the folder deletion")
-    new_parent = {m["name"]: m for m in running.client._files.values() if not m.get("trashed")}["brand-new.txt"]["parents"]
+    new_parent = running.live_files()["brand-new.txt"]["parents"]
     assert folder_id not in new_parent, "the kept file was uploaded into the trashed folder"
     await asyncio.sleep(QUIET)  # several remote polls
     assert _read(running.local / "folder" / "brand-new.txt") == "never uploaded", "a later poll deleted the kept file"
