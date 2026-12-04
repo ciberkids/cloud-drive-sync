@@ -26,9 +26,15 @@ Volume=cloud-drive-sync-run.volume:/run/cloud-drive-sync
 # Volume=/home/user/Documents:/data/Documents
 # Volume=/home/user/Photos:/data/Photos
 
-# File ownership — set to your host user/group IDs (id -u / id -g)
-Environment=PUID=1000
-Environment=PGID=1000
+# File ownership: for a ROOTFUL unit (/etc/containers/systemd/) only.
+# Remove the "#" and set your host user/group IDs (id -u / id -g). Then the
+# entrypoint gives the files under /data to that user.
+# Do not set PUID/PGID in a ROOTLESS unit (~/.config/containers/systemd/).
+# There, the container's root user is already your host user. With PUID set,
+# the entrypoint gives your files under /data to a subordinate UID, and your
+# host user no longer owns them.
+#Environment=PUID=1000
+#Environment=PGID=1000
 Environment=XDG_RUNTIME_DIR=/run/cloud-drive-sync
 # Let an AI assistant inspect sync over MCP (off unless set).
 # Read-only unless you also set CDS_MCP_ALLOW_WRITES=1.

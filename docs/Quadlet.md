@@ -51,7 +51,7 @@ To install the system-wide service:
    sudo $EDITOR /etc/containers/systemd/cloud-drive-sync.container
    ```
 
-3. Set `PUID` and `PGID` to the numeric IDs of your host user. Then your host user owns the synced files. To find the IDs, type:
+3. Remove the `#` from the `Environment=PUID=1000` and `Environment=PGID=1000` lines. Then set `PUID` and `PGID` to the numeric IDs of your host user. Then your host user owns the synced files. To find the IDs, type:
 
    ```bash
    id -u   # PUID
@@ -82,7 +82,7 @@ The service also starts at each boot. The `[Install]` section of the container f
 
 Rootless mode is a good choice for homelabs. You need no root access, and the container runs fully under your own user account.
 
-> **WARNING:** In a rootless unit, do not set `PUID` and `PGID`. The shipped container file sets them to `1000`, so you must remove them. In a rootless container, the root user of the container is already your host user. With `PUID` set, the entrypoint gives all files under `/data` to a subordinate UID. Then your host user no longer owns the files in your sync folders.
+> **WARNING:** In a rootless unit, do not set `PUID` and `PGID`. In the shipped container file, these lines start with `#`. Keep the `#`. In a rootless container, the root user of the container is already your host user. With `PUID` set, the entrypoint gives all files under `/data` to a subordinate UID. Then your host user no longer owns the files in your sync folders.
 
 > **CAUTION:** Do not add `UserNS=keep-id`. With it, the container stops at start with `Permission denied: '/app/.config'`.
 
@@ -110,7 +110,7 @@ To install the rootless service:
    $EDITOR ~/.config/containers/systemd/cloud-drive-sync.container
    ```
 
-4. Remove the `Environment=PUID=1000` and `Environment=PGID=1000` lines.
+4. Make sure that the `Environment=PUID=1000` and `Environment=PGID=1000` lines start with `#`. A container file from an earlier release sets these lines without `#`. If your file does, add the `#`.
 
 5. Remove the `#` from the `Volume=` lines for your sync folders, and change the paths. See [Customising Volume Mounts](#customising-volume-mounts) below.
 
@@ -331,7 +331,7 @@ Make sure that all four files (`.container` and the three `.volume` files) are i
 
 First, find which type of unit you have. The fix is different for each type.
 
-*Rootful* (`/etc/containers/systemd/`): make sure that `PUID` and `PGID` are the IDs of your host user (`id -u` / `id -g`). At each start, the entrypoint changes the owner of the volumes to these IDs. Thus a restart is sufficient after you change them:
+*Rootful* (`/etc/containers/systemd/`): make sure that the `PUID` and `PGID` lines do not start with `#`, and that they are the IDs of your host user (`id -u` / `id -g`). At each start, the entrypoint changes the owner of the volumes to these IDs. Thus a restart is sufficient after you change them:
 
 ```bash
 sudo systemctl restart cloud-drive-sync
@@ -339,7 +339,7 @@ sudo systemctl restart cloud-drive-sync
 
 > **WARNING:** Do not remove the volumes to fix ownership. They contain your configuration, your account credentials and the sync database.
 
-*Rootless* (`~/.config/containers/systemd/`): **remove `PUID` and `PGID`**, and do not add `UserNS=keep-id`. In a rootless container, the root user of the container is already your host user. If you set `PUID` and `PGID` to your `id -u`, they point to a subordinate UID. That is correct for a rootful unit and incorrect here. With `UserNS=keep-id`, the container stops at start with `Permission denied: '/app/.config'`.
+*Rootless* (`~/.config/containers/systemd/`): **do not set `PUID` and `PGID`** (keep the `#` on these lines), and do not add `UserNS=keep-id`. In a rootless container, the root user of the container is already your host user. If you set `PUID` and `PGID` to your `id -u`, they point to a subordinate UID. That is correct for a rootful unit and incorrect here. With `UserNS=keep-id`, the container stops at start with `Permission denied: '/app/.config'`.
 
 **The container starts but nothing syncs, or writes fail on a mounted folder**
 
