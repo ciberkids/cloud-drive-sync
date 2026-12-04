@@ -899,8 +899,15 @@ class RequestHandler:
         resolution = params.get("resolution")
         if conflict_id is None or resolution is None:
             raise TypeError("conflict_id and resolution are required")
-        engine.conflict_resolver.set_user_resolution(conflict_id, resolution)
-        return {"status": "ok"}
+        # Carried out, not only handed to a waiting resolver: nothing waited, so
+        # a resolution used to be dropped with a warning (#75). A decision that
+        # did not happen is an error, so no client can report it as done.
+        result = await engine.resolve_conflict(int(conflict_id), str(resolution))
+        if result.get("status") != "resolved":
+            raise RuntimeError(
+                f"Conflict {conflict_id} was not resolved: {result.get('detail') or result.get('status')}"
+            )
+        return result
 
     async def _force_sync(self, params: dict) -> dict:
         engine = self._require_engine()

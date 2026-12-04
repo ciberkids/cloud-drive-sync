@@ -10,7 +10,13 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from cloud_drive_sync.db.database import Database
-from cloud_drive_sync.db.models import FileState, PartialTransfer, SyncEntry, SyncLogEntry
+from cloud_drive_sync.db.models import (
+    ConflictRecord,
+    FileState,
+    PartialTransfer,
+    SyncEntry,
+    SyncLogEntry,
+)
 from cloud_drive_sync.drive.operations import FileOperations, _format_size, _format_speed
 from cloud_drive_sync.local.hasher import md5_hash
 from cloud_drive_sync.sync.planner import ActionType, SyncAction
@@ -690,9 +696,47 @@ class SyncExecutor:
         log.debug("Deleted remote %s (%s)", action.path, remote_id)
 
     async def _mark_conflict(self, action: SyncAction) -> None:
-        if action.stored_entry:
-            action.stored_entry.state = FileState.CONFLICT
-            await self._db.upsert_sync_entry(action.stored_entry)
+        hash_field = getattr(self._drive_client, "hash_field", None) or "md5Checksum"
+        remote_hash = (action.remote_info or {}).get(hash_field) or ""
+        local_md5 = action.local_info.md5 if action.local_info else ""
+        entry = action.stored_entry
+        if entry is None:
+            # No base yet (a file on both sides at the first sync). Without an
+            # entry the next local edit would plan as a brand-new upload, next to
+            # the remote file, instead of waiting for the decision.
+            entry = SyncEntry(
+                path=action.path,
+                pair_id=self._pair_id,
+                local_md5=local_md5 or None,
+                remote_md5=remote_hash or None,
+                remote_id=(action.remote_info or {}).get("id"),
+            )
+        entry.state = FileState.CONFLICT
+        await self._db.upsert_sync_entry(entry)
+
+        # Recorded for a person to decide (#75). Nothing recorded conflicts before,
+        # so the Conflicts page, `conflicts` and get_conflicts were always empty,
+        # and an ask_user conflict could never be resolved.
+        unresolved = await self._db.get_unresolved_conflicts(self._pair_id)
+        if not any(c.path == action.path for c in unresolved):
+            record = ConflictRecord(
+                path=action.path,
+                pair_id=self._pair_id,
+                local_md5=local_md5 or (entry.local_md5 or ""),
+                remote_md5=remote_hash or (entry.remote_md5 or ""),
+            )
+            record.id = await self._db.add_conflict(record)
+            if self._notify_callback:
+                try:
+                    await self._notify_callback("conflict_detected", {
+                        "id": record.id,
+                        "path": record.path,
+                        "pair_id": record.pair_id,
+                        "local_md5": record.local_md5,
+                        "remote_md5": record.remote_md5,
+                    })
+                except Exception:
+                    log.debug("conflict_detected notification failed", exc_info=True)
         log.warning("Conflict flagged: %s", action.path)
         await self._log_action(action, "error", "Both sides modified — conflict pending resolution")
 

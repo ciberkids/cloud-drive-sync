@@ -31,7 +31,7 @@ from cloud_drive_sync.local.hasher import dropbox_content_hash, hashes_match
 from cloud_drive_sync.local.scanner import LocalFileInfo
 from cloud_drive_sync.sync.engine import SyncEngine
 from cloud_drive_sync.sync.planner import ActionType, plan_initial_sync
-from tests.test_integration_live_watcher import QUIET, _read, _until
+from tests.live_harness import QUIET, _read, _until
 
 # ── Planner ──────────────────────────────────────────────────────────
 

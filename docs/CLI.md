@@ -488,7 +488,7 @@ cloud-drive-sync resolve 1 keep_local
 # Keep the remote version
 cloud-drive-sync resolve 1 keep_remote
 
-# Keep both (remote file is renamed with a conflict suffix)
+# Keep both (the local version is kept as a conflict copy)
 cloud-drive-sync resolve 1 keep_both
 ```
 
@@ -498,7 +498,9 @@ cloud-drive-sync resolve 1 keep_both
 |----------|-------------|
 | `keep_local` | Overwrite the remote file with the local version |
 | `keep_remote` | Overwrite the local file with the remote version |
-| `keep_both` | Keep both; the remote copy is renamed (e.g. `file (conflict).txt`) |
+| `keep_both` | Keep both. The local version is copied to `name_conflict_YYYYMMDD_HHMMSS.ext`, and the remote version gets the original name. Conflict copies are not synced. |
+
+Only pairs with the `ask_user` strategy record conflicts for you to resolve. With the other strategies, the daemon resolves each conflict when it finds it. A file in conflict is not synced until you resolve it. If the resolution cannot be done (for example, the local file no longer exists), the command shows an error and exits with status 1, and the conflict stays in the list.
 
 ---
 

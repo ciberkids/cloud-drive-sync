@@ -26,7 +26,7 @@ from cloud_drive_sync.drive.mock_client import MockChangePoller, MockDriveClient
 from cloud_drive_sync.sync.engine import SyncEngine
 from cloud_drive_sync.sync.executor import SyncExecutor
 from cloud_drive_sync.sync.planner import ActionType, plan_continuous_sync
-from tests.test_integration_live_watcher import QUIET, _read, _until
+from tests.live_harness import QUIET, _read, _until
 
 pytestmark = pytest.mark.integration
 

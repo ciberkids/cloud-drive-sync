@@ -10,6 +10,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from cloud_drive_sync.config import Config, SyncPair
 from cloud_drive_sync.db.database import Database
@@ -172,6 +173,7 @@ class PairStatus:
     watcher: DirectoryWatcher | None = None
     executor: SyncExecutor | None = None
     poller: ChangePoller | None = None
+    client: Any = None
     # The key the pair's client reports its content hash under. Not MD5 for
     # Dropbox (content_hash), OneDrive (quickXorHash) or Box (sha1).
     hash_field: str = "md5Checksum"
@@ -399,6 +401,7 @@ class SyncEngine:
             watcher=watcher,
             executor=executor,
             poller=poller,
+            client=client,
             hash_field=getattr(client, "hash_field", None) or "md5Checksum",
         )
         self._pairs[pair_id] = ps
@@ -498,7 +501,9 @@ class SyncEngine:
 
             # Handle conflicts using per-pair strategy (falls back to global).
             # After mode filtering, CONFLICT actions only remain in two_way mode.
-            resolved_actions, held = await self._resolve_conflicts(ps, actions)
+            # ask_user conflicts go to the executor to be recorded for a person to
+            # decide. resolve() returned None for them, and they were dropped.
+            resolved_actions, held = await self._resolve_conflicts(ps, actions, defer_ask_user=True)
             try:
                 # For upload_only pairs, reconcile remote orphans: files that exist on
                 # remote but no longer locally.  plan_initial_sync with stored_entries may
@@ -874,7 +879,12 @@ class SyncEngine:
                 if ps.executor:
                     if not await self._may_execute(ps, actions):
                         continue
-                    failed = await ps.executor.execute_all(actions)
+                    actions, held = await self._resolve_conflicts(ps, actions, defer_ask_user=True)
+                    try:
+                        failed = await ps.executor.execute_all(actions)
+                    finally:
+                        for p in held:
+                            ps.executor.release(p)
                     ps.last_sync = datetime.now(UTC)
                     await self._report_pass(
                         ps,
@@ -1565,6 +1575,87 @@ class SyncEngine:
                     "%s starts halted — activity was stopped before the last shutdown",
                     ps.pair_id,
                 )
+
+    async def resolve_conflict(self, conflict_id: int, resolution: str) -> dict:
+        """Carry out a person's decision on a recorded conflict (#75).
+
+        keep_local uploads the local copy over the remote file; keep_remote
+        downloads the remote copy; keep_both copies the local file aside as a
+        conflict copy, then downloads. The action goes through the same gate as
+        every other, and the records for the path are marked resolved only once
+        it succeeded.
+        """
+        from cloud_drive_sync.local.scanner import LocalFileInfo
+        from cloud_drive_sync.sync.conflict import resolve_keep_both
+
+        if resolution not in ("keep_local", "keep_remote", "keep_both"):
+            raise ValueError(f"unknown resolution {resolution!r}")
+        unresolved = await self._db.get_unresolved_conflicts()
+        record = next((c for c in unresolved if c.id == conflict_id), None)
+        if record is None:
+            return {"status": "not_found", "conflict_id": conflict_id}
+        ps = self._pairs.get(record.pair_id)
+        if ps is None or ps.executor is None:
+            return {"status": "not_found", "conflict_id": conflict_id, "detail": "the pair is not running"}
+
+        entry = await self._db.get_sync_entry(record.path, record.pair_id)
+        local_path = Path(ps.pair.local_path) / record.path
+        remote_info = None
+        if entry and entry.remote_id and ps.client is not None and hasattr(ps.client, "get_file"):
+            try:
+                remote_info = await ps.client.get_file(entry.remote_id)
+            except Exception:
+                log.debug("Could not read remote metadata for %s", record.path, exc_info=True)
+
+        if resolution == "keep_local":
+            if not local_path.is_file():
+                return {"status": "failed", "conflict_id": conflict_id, "detail": "the local copy no longer exists"}
+            st = local_path.stat()
+            action = SyncAction(
+                ActionType.UPLOAD,
+                record.path,
+                local_info=LocalFileInfo(md5=await md5_hash(local_path), mtime=st.st_mtime, size=st.st_size),
+                remote_info=remote_info,
+                stored_entry=entry,
+                reason="conflict resolved: keep local",
+            )
+        else:
+            if not entry or not entry.remote_id:
+                return {"status": "failed", "conflict_id": conflict_id, "detail": "no remote copy is known"}
+            action = SyncAction(
+                ActionType.DOWNLOAD,
+                record.path,
+                remote_info=remote_info,
+                stored_entry=entry,
+                reason=f"conflict resolved: {resolution.replace('_', ' ')}",
+            )
+
+        if not await self._may_execute(ps, [action]):
+            return {"status": "blocked", "conflict_id": conflict_id}
+        held = record.path if resolution == "keep_both" else None
+        try:
+            if held:
+                ps.executor.hold(held)
+                if local_path.is_file():
+                    resolve_keep_both(local_path)
+            failed = await ps.executor.execute_all([action])
+        finally:
+            if held:
+                ps.executor.release(held)
+        if failed:
+            return {"status": "failed", "conflict_id": conflict_id, "detail": "the transfer failed; see the activity log"}
+
+        for c in unresolved:
+            if c.path == record.path and c.pair_id == record.pair_id:
+                await self._db.resolve_conflict(c.id, resolution)
+        await self._db.add_log_entry(SyncLogEntry(
+            action="conflict",
+            path=record.path,
+            pair_id=record.pair_id,
+            status="success",
+            detail=f"Resolved by the user: {resolution.replace('_', ' ')}",
+        ))
+        return {"status": "resolved", "conflict_id": conflict_id, "resolution": resolution}
 
     async def approve_pending_deletions(self, pair_id: str) -> bool:
         """Let the next pass for ``pair_id`` delete without the fail-safe.

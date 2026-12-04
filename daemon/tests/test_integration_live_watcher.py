@@ -13,126 +13,13 @@ import asyncio
 import os
 import stat
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
-from cloud_drive_sync.config import Config, SyncConfig, SyncPair
-from cloud_drive_sync.db.database import Database
-from cloud_drive_sync.drive.mock_client import MockChangePoller, MockDriveClient, MockFileOperations
-from cloud_drive_sync.sync.engine import SyncEngine
+from tests.live_harness import DEADLINE, QUIET, Live, _conflict_copies, _read, _until
 
 pytestmark = pytest.mark.integration
-
-DEADLINE = 15.0  # generous: Windows runners are slow, and the watcher, debounce and poll add up
-QUIET = 3.0  # how long "nothing more happens" has to hold
-
-
-@pytest.fixture
-def dirs(tmp_path: Path):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    return local, remote
-
-
-@dataclass
-class Live:
-    local: Path
-    remote: Path
-    client: MockDriveClient
-    db: Database
-    engine: SyncEngine | None = None
-    ops: MockFileOperations | None = None
-    uploads: list[str] = field(default_factory=list)
-    remote_deletes: list[str] = field(default_factory=list)
-
-    def live_files(self) -> dict[str, dict]:
-        """Non-trashed mock entries by name (the mock is flat: names are unique here)."""
-        return {m["name"]: m for m in self.client._files.values() if not m.get("trashed")}
-
-    def id_of(self, name: str) -> str | None:
-        meta = self.live_files().get(name)
-        return meta["id"] if meta else None
-
-    async def stored(self) -> dict[str, str | None]:
-        return {e.path: e.remote_id for e in await self.db.get_all_entries("pair_0")}
-
-
-@pytest.fixture
-async def running(tmp_path: Path, dirs):
-    """An engine whose initial sync has finished and whose watcher is live.
-
-    ``uploads`` and ``remote_deletes`` record only what the engine did after it
-    settled, so a test can tell a rename (no upload, same id) from a re-upload.
-    """
-    local, remote = dirs
-    (local / "seed.txt").write_text("seed")
-    (local / "folder" / "sub").mkdir(parents=True)
-    (local / "folder" / "inner.txt").write_text("inner")
-    (local / "folder" / "sub" / "deep.txt").write_text("deep")
-
-    config = Config()
-    config.sync = SyncConfig(
-        poll_interval=1,
-        conflict_strategy="keep_both",
-        max_concurrent_transfers=2,
-        debounce_delay=0.2,
-        pairs=[SyncPair(local_path=str(local), remote_folder_id="root", enabled=True)],
-    )
-    db = Database(tmp_path / "live.db")
-    await db.open()
-    client = MockDriveClient(remote)
-    ops = MockFileOperations(client)
-    live = Live(local, remote, client, db, ops=ops)
-
-    real_upload, real_delete = ops.upload_file, ops.delete_remote
-
-    async def counting_upload(local_path: Path, *args, **kwargs):
-        live.uploads.append(Path(local_path).name)
-        return await real_upload(local_path, *args, **kwargs)
-
-    async def counting_delete(remote_id: str, *args, **kwargs):
-        live.remote_deletes.append(remote_id)
-        return await real_delete(remote_id, *args, **kwargs)
-
-    ops.upload_file = counting_upload  # type: ignore[method-assign]
-    ops.delete_remote = counting_delete  # type: ignore[method-assign]
-
-    engine = SyncEngine(config, db, client, file_ops=ops, change_poller=MockChangePoller(client))
-    live.engine = engine
-    await engine.start()
-    try:
-        await _until(
-            lambda: {"seed.txt", "inner.txt", "deep.txt"} <= set(live.live_files()),
-            "the initial sync never uploaded the seed files",
-        )
-        # The watcher starts after the initial sync; give it a moment to be armed.
-        await asyncio.sleep(1.0)
-        live.uploads.clear()
-        live.remote_deletes.clear()
-        yield live
-    finally:
-        await engine.stop()
-        await db.close()
-
-
-async def _until(condition: Callable[[], bool], message: str, deadline: float = DEADLINE) -> None:
-    end = time.monotonic() + deadline
-    while time.monotonic() < end:
-        if condition():
-            return
-        await asyncio.sleep(0.1)
-    raise AssertionError(message)
-
-
-def _read(path: Path) -> str | None:
-    try:
-        return path.read_text()
-    except OSError:
-        return None
 
 
 async def test_a_file_created_while_running_is_uploaded(running: Live):
@@ -366,10 +253,6 @@ def test_a_folder_that_is_gone_means_its_files_are_absent(tmp_path: Path):
 
 
 # ── Pause and resume (#66) ──────────────────────────────────────────
-
-
-def _conflict_copies(local: Path, stem: str) -> dict[str, str | None]:
-    return {p.name: _read(p) for p in local.iterdir() if p.name.startswith(f"{stem}_conflict_")}
 
 
 async def _remote_changes(live: Live):
