@@ -235,6 +235,24 @@ async def db(tmp_path: Path):
     await database.close()
 
 
+async def _started(engine, deadline: float = 15.0) -> None:
+    """Wait until the pair's loops run; a fixed sleep was too short on Windows CI."""
+    end = asyncio.get_running_loop().time() + deadline
+    while asyncio.get_running_loop().time() < end:
+        ps = engine.pairs.get("pair_0")
+        if ps is not None and ps.continuous_started:
+            await asyncio.sleep(0.3)  # the watcher is armed just after
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the pair never started")
+
+
+async def _until_event(events, name: str, deadline: float = 15.0) -> None:
+    end = asyncio.get_running_loop().time() + deadline
+    while asyncio.get_running_loop().time() < end and not any(e == name for e, _ in events):
+        await asyncio.sleep(0.05)
+
+
 class TestContinuousLoopsReportTheirPasses:
     @pytest.mark.asyncio
     async def test_a_local_change_after_startup_emits_sync_complete(
@@ -256,11 +274,11 @@ class TestContinuousLoopsReportTheirPasses:
         engine.set_notify_callback(record)
         try:
             await engine.start()
-            await asyncio.sleep(0.6)
+            await _started(engine)
             events.clear()  # discard whatever the initial sync produced
 
             (local / "added-after-startup.txt").write_text("new content")
-            await asyncio.sleep(2.0)
+            await _until_event(events, "sync_complete")
 
             completions = [p for e, p in events if e == "sync_complete"]
             assert completions, (
@@ -292,7 +310,7 @@ class TestContinuousLoopsReportTheirPasses:
         engine.set_notify_callback(record)
         try:
             await engine.start()
-            await asyncio.sleep(0.6)
+            await _started(engine)
             events.clear()
 
             # Break the executor the loop is about to use.
@@ -304,7 +322,7 @@ class TestContinuousLoopsReportTheirPasses:
             ps.executor.execute_all = explode
 
             (local / "will-fail.txt").write_text("data")
-            await asyncio.sleep(2.0)
+            await _until_event(events, "sync_failed")
 
             failures = [p for e, p in events if e == "sync_failed"]
             assert failures, (
@@ -340,7 +358,7 @@ class TestContinuousLoopsReportTheirPasses:
         engine.set_notify_callback(record)
         try:
             await engine.start()
-            await asyncio.sleep(0.6)
+            await _started(engine)
             events.clear()
 
             await asyncio.sleep(2.5)  # several poll intervals, no changes
