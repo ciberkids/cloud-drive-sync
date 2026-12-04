@@ -873,6 +873,8 @@ The Tauri React frontend calls these commands via `invoke()`. The Rust backend p
 | `get_activity_log` | `limit: number`, `offset: number` | `LogEntry[]` | Fetch activity log entries |
 | `get_conflicts` | — | `ConflictRecord[]` | Get unresolved conflicts |
 | `start_auth` | — | `unknown` | Start OAuth flow |
+| `add_account` | `request: {provider, headless?, server_url?, username?, app_password?, ca_bundle?}` | `unknown` | Add an account. The keys in `request` are the same as in the body of `POST /api/accounts` |
+| `exchange_auth_code` | `provider: string`, `code: string` | `unknown` | Send the pasted redirect URL or code. This is the second step of a sign-in that returned `auth_url` |
 | `logout` | — | — | Clear credentials |
 | `connect_daemon` | — | — | Reconnect to daemon socket |
 | `set_sync_mode` | `pairId: string`, `syncMode: string` | — | Change sync direction for a pair |

@@ -359,10 +359,59 @@ pub async fn create_remote_folder(
         .await
 }
 
+/// What the UI sends to `add_account`, nested under one `request` argument.
+///
+/// Tauri renames top-level command arguments from camelCase, so a flat
+/// `server_url` from JavaScript would arrive as `None` with no error. Inside one
+/// object, serde keeps the keys exactly as the UI writes them, which is also how
+/// the web transport sends them to `POST /api/accounts` (#101).
+#[derive(Debug, Deserialize, Default)]
+pub struct AddAccountRequest {
+    pub provider: Option<String>,
+    pub headless: Option<bool>,
+    /// Provider-specific fields (`server_url`, `username`, `app_password`,
+    /// `ca_bundle`, `client_id`). The daemon keeps only the keys it knows.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// The daemon's `add_account` params. The command used to send none, so every
+/// provider picked in the desktop app started the Google flow (#101).
+pub fn add_account_params(request: AddAccountRequest) -> Value {
+    let mut params = Value::Object(request.extra);
+    params["provider"] = json!(request.provider.unwrap_or_else(|| "gdrive".to_string()));
+    if let Some(headless) = request.headless {
+        params["headless"] = json!(headless);
+    }
+    params
+}
+
 #[tauri::command]
-pub async fn add_account(bridge: State<'_, BridgeState>) -> Result<Value, String> {
+pub async fn add_account(
+    bridge: State<'_, BridgeState>,
+    request: Option<AddAccountRequest>,
+) -> Result<Value, String> {
     let bridge = bridge.0.lock().await;
-    bridge.call("add_account", None).await
+    let params = add_account_params(request.unwrap_or_default());
+    bridge.call("add_account", Some(params)).await
+}
+
+/// The daemon's `exchange_auth_code` params: the second step of a paste-the-code
+/// sign-in. The desktop app had no command for it (#101).
+pub fn exchange_auth_code_params(provider: String, code: String) -> Value {
+    json!({ "provider": provider, "code": code })
+}
+
+#[tauri::command]
+pub async fn exchange_auth_code(
+    bridge: State<'_, BridgeState>,
+    provider: String,
+    code: String,
+) -> Result<Value, String> {
+    let bridge = bridge.0.lock().await;
+    bridge
+        .call("exchange_auth_code", Some(exchange_auth_code_params(provider, code)))
+        .await
 }
 
 #[tauri::command]
@@ -910,6 +959,68 @@ mod tests {
 
         assert_eq!(params["parent_id"], "root");
         assert_eq!(params["account_id"], "acc-1");
+    }
+
+    // ── add_account / exchange_auth_code (#101) ─────────────────────
+    //
+    // These go through the real builders, from the exact `request` object that
+    // `ui/src/lib/ipc.ts` sends, so a key the daemon needs cannot be dropped
+    // without a test failing.
+
+    fn request_from_ui(value: Value) -> AddAccountRequest {
+        serde_json::from_value(value).expect("the UI's request must deserialize")
+    }
+
+    #[test]
+    fn add_account_forwards_the_provider_and_the_nextcloud_fields() {
+        let request = request_from_ui(json!({
+            "provider": "nextcloud",
+            "headless": true,
+            "server_url": "https://cloud.example.com",
+            "username": "alice",
+            "app_password": "app-pass"
+        }));
+
+        let params = add_account_params(request);
+
+        assert_eq!(
+            params,
+            json!({
+                "provider": "nextcloud",
+                "headless": true,
+                "server_url": "https://cloud.example.com",
+                "username": "alice",
+                "app_password": "app-pass"
+            })
+        );
+    }
+
+    #[test]
+    fn add_account_forwards_an_oauth_provider() {
+        for provider in ["dropbox", "box", "onedrive"] {
+            let params =
+                add_account_params(request_from_ui(json!({ "provider": provider, "headless": true })));
+            assert_eq!(params["provider"], provider, "the desktop app started the Google flow");
+            assert_eq!(params["headless"], true);
+        }
+    }
+
+    #[test]
+    fn add_account_without_a_request_is_google() {
+        let params = add_account_params(AddAccountRequest::default());
+        assert_eq!(params, json!({ "provider": "gdrive" }));
+    }
+
+    #[test]
+    fn exchange_auth_code_params_carry_the_provider_and_the_code() {
+        let params = exchange_auth_code_params(
+            "box".to_string(),
+            "http://localhost:8400/?code=abc".to_string(),
+        );
+        assert_eq!(
+            params,
+            json!({ "provider": "box", "code": "http://localhost:8400/?code=abc" })
+        );
     }
 
     #[test]

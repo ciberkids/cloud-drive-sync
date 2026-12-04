@@ -55,6 +55,7 @@ fn main() {
             commands::list_remote_folders,
             commands::create_remote_folder,
             commands::add_account,
+            commands::exchange_auth_code,
             commands::remove_account,
             commands::list_accounts,
             commands::set_notification_prefs,

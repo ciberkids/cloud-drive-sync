@@ -118,8 +118,15 @@ export async function setIgnorePatterns(
   return invoke("set_ignore_patterns", { pairId, patterns });
 }
 
+// One `request` object, not flat arguments: Tauri renames top-level arguments
+// from camelCase, so `server_url` and `app_password` arrived as nothing (#101).
+// `headless: true` matches the web transport. Without it, Google runs a blocking
+// local-server flow inside the daemon, which outlasts the bridge's 30-second
+// timeout and holds the bridge for that time.
 export async function addAccount(provider?: string, extra?: Record<string, string>): Promise<unknown> {
-  return invoke("add_account", { provider: provider || "gdrive", ...extra });
+  return invoke("add_account", {
+    request: { provider: provider || "gdrive", headless: true, ...extra },
+  });
 }
 
 export async function exchangeAuthCode(provider: string, code: string): Promise<unknown> {
