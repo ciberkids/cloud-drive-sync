@@ -172,6 +172,9 @@ class PairStatus:
     watcher: DirectoryWatcher | None = None
     executor: SyncExecutor | None = None
     poller: ChangePoller | None = None
+    # The key the pair's client reports its content hash under. Not MD5 for
+    # Dropbox (content_hash), OneDrive (quickXorHash) or Box (sha1).
+    hash_field: str = "md5Checksum"
     # Local changes seen while paused, replayed on resume. Keyed like the
     # watcher's debounce, so a path changed many times is replayed once.
     deferred: dict[str, LocalChange] = field(default_factory=dict)
@@ -396,6 +399,7 @@ class SyncEngine:
             watcher=watcher,
             executor=executor,
             poller=poller,
+            hash_field=getattr(client, "hash_field", None) or "md5Checksum",
         )
         self._pairs[pair_id] = ps
 
@@ -809,7 +813,10 @@ class SyncEngine:
 
                 effective_strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
                 actions = plan_continuous_sync(
-                    all_change_dicts, stored_entries, hold_conflicts=effective_strategy == "ask_user"
+                    all_change_dicts,
+                    stored_entries,
+                    hold_conflicts=effective_strategy == "ask_user",
+                    comparable_hashes=ps.hash_field == "md5Checksum",
                 )
                 actions = apply_sync_rules(actions, ps.pair.sync_rules)
                 actions = apply_strategy_overrides(actions, effective_strategy)
@@ -1219,6 +1226,9 @@ class SyncEngine:
                         "id": rc.file_id,
                         "name": rc.file_name,
                         "md5Checksum": rc.md5,
+                        # The executor stores the remote hash from this key. With
+                        # md5Checksum alone, a Dropbox download recorded none.
+                        ps.hash_field: rc.md5,
                         "mimeType": rc.mime_type,
                         "modifiedTime": rc.modified_time,
                     },
@@ -1229,7 +1239,10 @@ class SyncEngine:
 
         effective_strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
         actions = plan_continuous_sync(
-            change_dicts, stored_entries, hold_conflicts=effective_strategy == "ask_user"
+            change_dicts,
+            stored_entries,
+            hold_conflicts=effective_strategy == "ask_user",
+            comparable_hashes=ps.hash_field == "md5Checksum",
         )
         actions = apply_sync_rules(actions, ps.pair.sync_rules)
         actions = apply_strategy_overrides(actions, effective_strategy)

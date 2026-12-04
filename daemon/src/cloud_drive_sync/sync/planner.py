@@ -370,6 +370,13 @@ def _local_edit_unsynced(change: dict[str, Any], stored: SyncEntry | None) -> bo
     return stored is not None and local_md5 is not None and local_md5 != stored.local_md5
 
 
+def _base_diverged(stored: SyncEntry, comparable_hashes: bool) -> bool:
+    """Whether the stored base already records the two sides as different."""
+    if stored.state == FileState.CONFLICT:
+        return True
+    return comparable_hashes and stored.local_md5 != stored.remote_md5
+
+
 def _current_local_info(change: dict[str, Any]) -> LocalFileInfo:
     return LocalFileInfo(
         md5=change["local_md5"],
@@ -385,12 +392,19 @@ def plan_continuous_sync(
     native_doc_mimes: frozenset[str] | None = None,
     folder_mime: str | None = None,
     hold_conflicts: bool = False,
+    comparable_hashes: bool = True,
 ) -> list[SyncAction]:
     """Plan actions for incremental sync based on detected changes.
 
     With ``hold_conflicts`` (an ask_user pair), an entry marked CONFLICT is left
     alone until a person decides, instead of being planned against a stored base
     that no longer describes either side.
+
+    ``comparable_hashes`` says whether ``local_md5`` and ``remote_md5`` are the
+    same kind of hash. They are for Drive and Nextcloud (both MD5). For Dropbox,
+    OneDrive and Box the remote one is the provider's own hash, so the two never
+    match, and reading that as "the base diverged" made every live edit a
+    conflict.
 
     Uses three-way diff: compare local state, remote state, and the stored
     base state to determine whether to upload, download, or flag a conflict.
@@ -513,9 +527,11 @@ def plan_continuous_sync(
                         reason="new local file",
                     )
                 )
-            elif stored.remote_md5 and new_md5 != stored.local_md5:
-                # Local modified — check if remote also changed
-                if stored.remote_md5 != stored.local_md5:
+            elif new_md5 != stored.local_md5 and (stored.remote_md5 or not stored.remote_native_mime):
+                # Local modified — check if remote also changed. An entry with no
+                # remote hash is uploaded too, unless it is an exported native doc
+                # (a Google Doc has no hash, and its export must not replace it).
+                if _base_diverged(stored, comparable_hashes):
                     # Remote was already different from stored base → conflict
                     actions.append(
                         SyncAction(ActionType.CONFLICT, path, stored_entry=stored, reason="both sides changed")
@@ -560,7 +576,7 @@ def plan_continuous_sync(
                             reason="both sides changed (local edit not yet synced)",
                         )
                     )
-                elif stored.local_md5 != stored.remote_md5:
+                elif _base_diverged(stored, comparable_hashes):
                     actions.append(
                         SyncAction(
                             ActionType.CONFLICT,
