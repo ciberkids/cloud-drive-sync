@@ -978,6 +978,87 @@ class SyncEngine:
                 log.exception("Error processing local changes batch (%d changes)", len(changes))
                 await self._report_failure(ps, "Local sync", exc)
 
+    async def _pair_folder_replacements(
+        self,
+        ps: PairStatus,
+        changes: list[LocalChange],
+        stored_entries: dict[str, SyncEntry],
+        local_root: Path,
+    ) -> list[LocalChange]:
+        """Turn a vanished tracked folder plus a new folder with its files into a move.
+
+        On macOS and Windows, watchdog reports two renames within about a second
+        (A to B, then B to C) as a deletion and a creation, or as a move to a B
+        that no longer exists plus a new C. With nothing to chain, C was uploaded
+        again (#73). Here the two are paired by content, as detect_moves pairs
+        files: the new folder must hold exactly the files stored under the old
+        one, same relative names and same MD5s, and only one candidate may match.
+        """
+        created = [
+            c for c in changes
+            if c.change_type == ChangeType.CREATED and c.is_directory
+            and c.path not in stored_entries and (local_root / c.path).is_dir()
+        ]
+        if not created:
+            return changes
+        gone: list[tuple[str, LocalChange]] = []
+        for c in [*changes, *ps.carried_moves]:
+            if c.change_type == ChangeType.DELETED and c.is_directory:
+                src = c.path
+            elif c.change_type == ChangeType.MOVED and c.is_directory and c.dest_path \
+                    and not (local_root / c.dest_path).exists():
+                src = c.path
+            else:
+                continue
+            if src in stored_entries and not (local_root / src).exists():
+                gone.append((src, c))
+        if not gone:
+            return changes
+
+        def stored_files(src: str) -> set[tuple[str, str]]:
+            prefix = src + "/"
+            return {
+                (p[len(prefix):], e.local_md5)
+                for p, e in stored_entries.items()
+                if p.startswith(prefix) and e.local_md5
+            }
+
+        async def disk_files(dest: str, expect: int) -> set[tuple[str, str]] | None:
+            root = local_root / dest
+            found: set[tuple[str, str]] = set()
+            for dirpath, _dirs, files in os.walk(root):
+                for name in files:
+                    full = Path(dirpath) / name
+                    rel = full.relative_to(root).as_posix()
+                    if ps.watcher is not None and ps.watcher.is_excluded(f"{dest}/{rel}"):
+                        continue
+                    if len(found) >= expect:
+                        return None  # more files than the old folder had
+                    try:
+                        found.add((rel, await md5_hash(full)))
+                    except OSError:
+                        return None
+            return found
+
+        replaced: list[LocalChange] = []
+        consumed: set[int] = set()
+        for src, change in gone:
+            want = stored_files(src)
+            if not want:
+                continue  # an empty folder carries nothing to match on
+            matches = [c for c in created if id(c) not in consumed and await disk_files(c.path, len(want)) == want]
+            if len(matches) != 1:
+                continue
+            dest = matches[0]
+            consumed.update({id(dest), id(change)})
+            if change in ps.carried_moves:
+                ps.carried_moves.remove(change)
+            replaced.append(LocalChange(ChangeType.MOVED, src, True, dest.path))
+            log.info("Folder %s reappeared as %s with the same files: moving it", src, dest.path)
+        if not replaced:
+            return changes
+        return [c for c in changes if id(c) not in consumed] + replaced
+
     @staticmethod
     def _take_released(ps: PairStatus) -> list[LocalChange]:
         """Changes skipped during one of the daemon's own writes that has ended."""
@@ -1004,6 +1085,7 @@ class SyncEngine:
 
         Returns the changes left to plan, and whether any stored path changed.
         """
+        changes = await self._pair_folder_replacements(ps, changes, stored_entries, local_root)
         moves = [c for c in changes if c.change_type == ChangeType.MOVED and c.dest_path]
         carried, ps.carried_moves = ps.carried_moves, []
         if not moves and not carried:

@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
-import sys
 import time
 from pathlib import Path
 
@@ -123,11 +122,6 @@ async def test_a_renamed_folder_is_moved_in_one_piece(running: Live):
     assert running.uploads == [] and running.remote_deletes == [], (running.uploads, running.remote_deletes)
 
 
-@pytest.mark.skipif(
-    sys.platform != "linux",
-    reason="on macOS and Windows, watchdog reports two renames this fast as a delete "
-    "and a create, not as moves, so there is nothing to chain (#73 stays open for that)",
-)
 async def test_a_folder_renamed_twice_in_quick_succession_is_moved_not_reuploaded(running: Live):
     """#73: A to B, then B to C, inside one batch.
 
@@ -182,6 +176,87 @@ async def test_a_rename_whose_destination_is_already_gone_waits_for_the_next_one
     assert await moved(), f"the folder was not moved: {sorted(await running.stored())}"
     assert running.client._files[folder_id]["name"] == "final"
     assert running.uploads == [], f"the folder was uploaded again: {running.uploads}"
+
+
+async def _inject_after_rename(running: Live, events) -> str:
+    """Stop the watcher, rename folder -> final on disk, hand the engine `events`."""
+    ps = running.engine._pairs["pair_0"]
+    folder_id = (await running.stored())["folder"]
+    await ps.watcher.stop()
+    (running.local / "folder").rename(running.local / "final")
+    for e in events:
+        await ps.watcher.changes.put(e)
+    return folder_id
+
+
+async def _moved_to_final(running: Live, folder_id: str) -> None:
+    async def moved() -> bool:
+        return (await running.stored()).get("final") == folder_id
+
+    end = time.monotonic() + DEADLINE
+    while time.monotonic() < end and not await moved():
+        await asyncio.sleep(0.1)
+    assert await moved(), f"the folder was not moved: {sorted(await running.stored())}"
+    await asyncio.sleep(1.0)
+    assert running.client._files[folder_id]["name"] == "final"
+    assert running.uploads == [], f"the folder was uploaded again: {running.uploads}"
+
+
+async def test_a_deleted_folder_and_a_new_one_with_its_files_are_a_move(running: Live):
+    """#73: what Windows reports for two fast renames."""
+    from cloud_drive_sync.local.watcher import ChangeType as T
+    from cloud_drive_sync.local.watcher import LocalChange as C
+
+    folder_id = await _inject_after_rename(running, [
+        C(T.DELETED, "folder", True), C(T.DELETED, "folder/inner.txt"),
+        C(T.CREATED, "final", True), C(T.CREATED, "final/inner.txt"),
+    ])
+    await _moved_to_final(running, folder_id)
+
+
+async def test_a_move_to_a_vanished_name_and_a_new_folder_with_its_files_are_a_move(running: Live):
+    """#73: what macOS reports: a move to B, which is gone, and a new C."""
+    from cloud_drive_sync.local.watcher import ChangeType as T
+    from cloud_drive_sync.local.watcher import LocalChange as C
+
+    folder_id = await _inject_after_rename(running, [
+        C(T.MOVED, "folder", True, "middle"), C(T.CREATED, "final", True),
+    ])
+    await _moved_to_final(running, folder_id)
+
+
+async def test_a_new_folder_whose_files_differ_is_not_taken_for_the_old_one(running: Live):
+    from cloud_drive_sync.local.watcher import ChangeType as T
+    from cloud_drive_sync.local.watcher import LocalChange as C
+
+    ps = running.engine._pairs["pair_0"]
+    folder_id = (await running.stored())["folder"]
+    await ps.watcher.stop()
+    (running.local / "folder").rename(running.local / "final")
+    (running.local / "final" / "inner.txt").write_text("changed while renamed")
+    for e in (C(T.DELETED, "folder", True), C(T.CREATED, "final", True)):
+        await ps.watcher.changes.put(e)
+
+    await _until(lambda: "inner.txt" in running.uploads, "the different folder was not uploaded")
+    assert running.client._files[folder_id]["name"] == "folder", "a folder with other content was moved"
+
+
+async def test_two_identical_new_folders_are_not_guessed_between(running: Live):
+    import shutil
+
+    from cloud_drive_sync.local.watcher import ChangeType as T
+    from cloud_drive_sync.local.watcher import LocalChange as C
+
+    ps = running.engine._pairs["pair_0"]
+    folder_id = (await running.stored())["folder"]
+    await ps.watcher.stop()
+    shutil.copytree(running.local / "folder", running.local / "copy")
+    (running.local / "folder").rename(running.local / "final")
+    for e in (C(T.DELETED, "folder", True), C(T.CREATED, "final", True), C(T.CREATED, "copy", True)):
+        await ps.watcher.changes.put(e)
+
+    await _until(lambda: running.uploads.count("inner.txt") >= 2, "the two new folders were not uploaded")
+    assert running.client._files[folder_id]["name"] == "folder", "the daemon guessed which copy was the move"
 
 
 async def test_a_folder_moved_in_from_outside_is_uploaded_whole(running: Live, tmp_path: Path):
