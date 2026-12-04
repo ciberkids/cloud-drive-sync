@@ -153,6 +153,39 @@ pub async fn remove_sync_pair(
 }
 
 #[tauri::command]
+pub async fn set_pair_conflict_strategy(
+    bridge: State<'_, BridgeState>,
+    pair_id: String,
+    strategy: String,
+) -> Result<(), String> {
+    // Called by the UI but never registered, so it failed in the desktop app
+    // (#111).
+    let bridge = bridge.0.lock().await;
+    bridge
+        .call(
+            "set_pair_conflict_strategy",
+            Some(json!({ "pair_id": pair_id, "strategy": strategy })),
+        )
+        .await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn repair(
+    bridge: State<'_, BridgeState>,
+    pair_id: Option<String>,
+    dry_run: bool,
+) -> Result<Value, String> {
+    // Called by the UI but never registered (#111).
+    let bridge = bridge.0.lock().await;
+    let mut params = json!({ "dry_run": dry_run });
+    if let Some(pair_id) = pair_id {
+        params["pair_id"] = json!(pair_id);
+    }
+    bridge.call("repair", Some(params)).await
+}
+
+#[tauri::command]
 pub async fn set_conflict_strategy(
     bridge: State<'_, BridgeState>,
     strategy: String,
@@ -224,14 +257,16 @@ pub async fn get_activity_log(
     bridge: State<'_, BridgeState>,
     limit: u32,
     offset: u32,
+    filter: Option<String>,
 ) -> Result<Vec<LogEntry>, String> {
     let bridge = bridge.0.lock().await;
-    let result = bridge
-        .call(
-            "get_activity_log",
-            Some(json!({ "limit": limit, "offset": offset })),
-        )
-        .await?;
+    // The filter was dropped here, so the Activity tab's filter did nothing in
+    // the desktop app (#111). The web transport sends it.
+    let mut params = json!({ "limit": limit, "offset": offset });
+    if let Some(filter) = filter {
+        params["filter"] = json!(filter);
+    }
+    let result = bridge.call("get_activity_log", Some(params)).await?;
     serde_json::from_value(result).map_err(|e| e.to_string())
 }
 

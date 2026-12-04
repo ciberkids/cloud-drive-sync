@@ -40,6 +40,8 @@ fn main() {
             commands::add_sync_pair,
             commands::remove_sync_pair,
             commands::set_conflict_strategy,
+            commands::set_pair_conflict_strategy,
+            commands::repair,
             commands::resolve_conflict,
             commands::force_sync,
             commands::pause_sync,
