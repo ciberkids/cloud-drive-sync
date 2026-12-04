@@ -203,7 +203,7 @@ The server is at `http://localhost:8081/mcp`. The publication to `127.0.0.1` kee
 
 The server is read-only by default. To let it change the state, also set `Environment=CDS_MCP_ALLOW_WRITES=1`.
 
-The server accepts only the host names `localhost`, `127.0.0.1` and `[::1]`. An SSH tunnel to `localhost` does not need more. If your client uses a different host name, add it with `Environment=CDS_MCP_ALLOWED_HOSTS=nas.local:*`.
+The server accepts only the host names `localhost`, `127.0.0.1` and `[::1]`. An SSH tunnel to `localhost` does not need more. If your client uses a different host name, set `CDS_MCP_ALLOWED_HOSTS` to all the host names that your clients use. Separate the names with spaces, and put quotes around the full setting: `Environment="CDS_MCP_ALLOWED_HOSTS=localhost:* nas.local:*"`. The value replaces the default list. Thus, to keep `localhost`, include it.
 
 > **WARNING:** The value `*` disables the host check. Then a browser on a machine that can reach the port can control the endpoint.
 

@@ -12,7 +12,8 @@ AutoUpdate=registry
 # Expose the HTTP management UI + REST API
 PublishPort=8080:8080
 # MCP server for AI assistants. Uncomment together with CDS_MCP_PORT below.
-# Bound to 127.0.0.1 deliberately: the endpoint has no authentication.
+# Bound to 127.0.0.1 deliberately: without CDS_MCP_TOKEN (see below), the
+# endpoint has no authentication.
 #PublishPort=127.0.0.1:8081:8081
 
 # Persistent config and data
@@ -39,7 +40,14 @@ Environment=XDG_RUNTIME_DIR=/run/cloud-drive-sync
 # Let an AI assistant inspect sync over MCP (off unless set).
 # Read-only unless you also set CDS_MCP_ALLOW_WRITES=1.
 #Environment=CDS_MCP_PORT=8081
-#Environment=CDS_MCP_ALLOWED_HOSTS=*
+# To require a bearer token, put CDS_MCP_TOKEN=<token> in an EnvironmentFile=
+# (not in this file). Make a token with: openssl rand -hex 32
+# The MCP server accepts only the Host names localhost, 127.0.0.1 and [::1].
+# That is enough for the loopback port above and for an SSH tunnel. If clients
+# use another name, list every name that they use, separated by spaces. The
+# list replaces the default, so keep localhost:* if you still use it.
+# Do not use '*': it turns off the Host check (DNS-rebinding protection).
+#Environment="CDS_MCP_ALLOWED_HOSTS=localhost:* nas.local:*"
 
 [Service]
 Restart=on-failure

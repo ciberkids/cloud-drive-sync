@@ -332,3 +332,47 @@ def test_an_empty_mcp_token_counts_as_none():
     """An unset environment variable arrives as "", which must not enable auth with
     a secret that every request satisfies."""
     assert McpServer(FakeHandler(), auth_token="")._auth_token is None
+
+
+# ── Host checking, as the Compose/Quadlet examples configure it (#82) ─────
+
+
+@pytest.mark.parametrize(
+    ("port_offset", "allowed_hosts", "expected"),
+    [
+        # Defaults: loopback names only. A published port keeps Host: localhost:PORT.
+        (7, None, {"localhost": True, "nas.local": False, "evil.example": False}),
+        # The value REPLACES the defaults, so the examples must list localhost:* too:
+        # with only nas.local:*, the one Host a loopback-published port receives
+        # would get 421.
+        (8, ("nas.local:*",), {"localhost": False, "nas.local": True, "evil.example": False}),
+        (9, ("localhost:*", "nas.local:*"), {"localhost": True, "nas.local": True, "evil.example": False}),
+        # '*' turns the check off entirely — what the examples used to offer.
+        (10, ("*",), {"localhost": True, "nas.local": True, "evil.example": True}),
+    ],
+)
+async def test_allowed_hosts_replace_the_defaults_and_star_disables_the_check(
+    port_offset, allowed_hosts, expected
+):
+    import httpx2 as httpx
+
+    port = BASE_PORT + port_offset
+    running = await _serve(port, allowed_hosts=allowed_hosts)
+    accepted = {}
+    try:
+        async with httpx.AsyncClient() as http:
+            for name in expected:
+                resp = await http.post(
+                    running.url,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                    headers={
+                        "Accept": "application/json, text/event-stream",
+                        "Host": f"{name}:{port}",
+                    },
+                )
+                # 421 Misdirected Request is the SDK's DNS-rebinding refusal.
+                accepted[name] = resp.status_code != 421
+    finally:
+        await running.server.stop()
+
+    assert accepted == expected

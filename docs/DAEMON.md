@@ -703,16 +703,17 @@ In Docker or Quadlet, set the environment variable and publish the port — the 
 docker run -d --name cloud-drive-sync \
   -p 8080:8080 -p 127.0.0.1:8081:8081 \
   -e CDS_MCP_PORT=8081 \
-  -e CDS_MCP_ALLOWED_HOSTS='*' \
   ghcr.io/ciberkids/cloud-drive-sync:latest
 ```
+
+The client connects to `localhost:8081`, which the default `Host` check accepts, so nothing else is needed — a published port does not change the `Host` header the client sends. If clients reach the endpoint under another name (a reverse proxy, or the port published on the network), list every name they use: `-e CDS_MCP_ALLOWED_HOSTS='localhost:* nas.local:*'`. The list **replaces** the localhost defaults rather than adding to them, so keep `localhost:*` if you still connect through a tunnel. Do not use `*`: it turns the `Host` check (DNS-rebinding protection) off. A port reachable from other machines should also have a token — see [MCP Authentication](#mcp-authentication).
 
 | Flag | Environment variable | Default | Description |
 |---|---|---|---|
 | `--mcp-port` | `CDS_MCP_PORT` | `0` | Port to serve MCP on. `0` disables it. |
 | `--mcp-host` | `CDS_MCP_HOST` | `0.0.0.0` | Bind address. Use `127.0.0.1` to restrict to this machine. |
 | `--mcp-allow-writes` | `CDS_MCP_ALLOW_WRITES` | off | Also expose tools that change state. |
-| `--mcp-allowed-host` | `CDS_MCP_ALLOWED_HOSTS` | localhost only | `Host` header to accept, e.g. `nas.local:*`. Repeatable. `*` accepts any. |
+| `--mcp-allowed-host` | `CDS_MCP_ALLOWED_HOSTS` | localhost only | `Host` header to accept, e.g. `nas.local:*`. Repeatable. Replaces the localhost defaults. `*` turns the check off. |
 
 When setting several hosts through the environment variable, **separate them with spaces, not commas** — `CDS_MCP_ALLOWED_HOSTS='a.local:* b.local:*'`. A comma-separated value is read as one malformed host, which then matches nothing and rejects every request.
 
@@ -792,7 +793,7 @@ Set a token with `--mcp-token` / `CDS_MCP_TOKEN`; clients then send `Authorizati
 It is safer by default than `--http-port` in two respects, and you should keep it that way:
 
 - **Read-only unless you opt in.** Without `--mcp-allow-writes` nothing can be changed, so the worst case is disclosure of sync metadata rather than someone repointing your data.
-- **Loopback-only `Host` checking.** DNS-rebinding protection is on with only `localhost`, `127.0.0.1` and `[::1]` accepted, so a web page in your browser cannot drive the endpoint. Reaching it from another machine means naming that host with `--mcp-allowed-host nas.local:*`, or disabling the check with `*`.
+- **Loopback-only `Host` checking.** DNS-rebinding protection is on with only `localhost`, `127.0.0.1` and `[::1]` accepted, so a web page in your browser cannot drive the endpoint. Reaching it under another name means listing that name with `--mcp-allowed-host nas.local:*` — plus `localhost:*` if you still use it, because the list replaces the defaults. `*` disables the check; name the hosts instead.
 
 Recommended: publish it to loopback (`-p 127.0.0.1:8081:8081`) and reach it over an SSH tunnel rather than exposing the port. Enable writes only when you actually want an assistant changing configuration, and prefer a separate read-only endpoint for monitoring agents.
 

@@ -87,7 +87,7 @@ Then set your client to `http://localhost:8081/mcp`. The publication to `127.0.0
 
 The server is read-only by default: an assistant can read the state, but cannot change it. To let it change the state, add `-e CDS_MCP_ALLOW_WRITES=1`.
 
-The server accepts only the host names `localhost`, `127.0.0.1` and `[::1]`. A published port does not change the host name that the client sends. If your client uses a different host name, add it with `CDS_MCP_ALLOWED_HOSTS` (e.g. `'nas.local:*'`).
+The server accepts only the host names `localhost`, `127.0.0.1` and `[::1]`. A published port does not change the host name that the client sends. If your client uses a different host name, set `CDS_MCP_ALLOWED_HOSTS` to all the host names that your clients use. Separate the names with spaces, for example `-e CDS_MCP_ALLOWED_HOSTS='localhost:* nas.local:*'`. The value replaces the default list. Thus, to keep `localhost`, include it.
 
 > **WARNING:** `CDS_MCP_ALLOWED_HOSTS='*'` disables the host check. Then a browser on a machine that can reach the port can control the endpoint.
 
