@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -120,6 +121,67 @@ async def test_a_renamed_folder_is_moved_in_one_piece(running: Live):
     folder_meta = running.client._files[folder_before["folder"]]
     assert folder_meta["name"] == "renamed_folder" and not folder_meta.get("trashed")
     assert running.uploads == [] and running.remote_deletes == [], (running.uploads, running.remote_deletes)
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="on macOS and Windows, watchdog reports two renames this fast as a delete "
+    "and a create, not as moves, so there is nothing to chain (#73 stays open for that)",
+)
+async def test_a_folder_renamed_twice_in_quick_succession_is_moved_not_reuploaded(running: Live):
+    """#73: A to B, then B to C, inside one batch.
+
+    The second move looked up B in the stored entries read before the batch,
+    found nothing, and treated C as a new folder: everything in it was uploaded
+    again and the remote kept the folder under the middle name.
+    """
+    folder_before = {p: i for p, i in (await running.stored()).items() if p.startswith("folder")}
+    (running.local / "folder").rename(running.local / "middle")
+    (running.local / "middle").rename(running.local / "final")
+
+    async def moved() -> bool:
+        return "final/sub/deep.txt" in await running.stored()
+
+    end = time.monotonic() + DEADLINE
+    while time.monotonic() < end and not await moved():
+        await asyncio.sleep(0.1)
+    assert await moved(), f"the stored paths were never rewritten: {sorted(await running.stored())}"
+    await asyncio.sleep(QUIET)
+
+    after = await running.stored()
+    assert not any(p.startswith(("folder", "middle")) for p in after), sorted(after)
+    for old, remote_id in folder_before.items():
+        assert after["final" + old[len("folder"):]] == remote_id, f"{old} changed remote id"
+    assert running.client._files[folder_before["folder"]]["name"] == "final"
+    assert running.uploads == [], f"the folder was uploaded again: {running.uploads}"
+
+
+async def test_a_rename_whose_destination_is_already_gone_waits_for_the_next_one(running: Live):
+    """#73, across batches: A to B is processed when B is already renamed to C.
+
+    Deterministic: the watcher is stopped and the two events are handed to the
+    engine in separate batches, as a slow machine would deliver them.
+    """
+    from cloud_drive_sync.local.watcher import ChangeType, LocalChange
+
+    ps = running.engine._pairs["pair_0"]
+    folder_id = (await running.stored())["folder"]
+    await ps.watcher.stop()
+    (running.local / "folder").rename(running.local / "final")
+
+    await ps.watcher.changes.put(LocalChange(ChangeType.MOVED, "folder", True, "middle"))
+    await asyncio.sleep(1.5)  # its own batch: "middle" no longer exists
+    await ps.watcher.changes.put(LocalChange(ChangeType.MOVED, "middle", True, "final"))
+
+    async def moved() -> bool:
+        return (await running.stored()).get("final") == folder_id
+
+    end = time.monotonic() + DEADLINE
+    while time.monotonic() < end and not await moved():
+        await asyncio.sleep(0.1)
+    assert await moved(), f"the folder was not moved: {sorted(await running.stored())}"
+    assert running.client._files[folder_id]["name"] == "final"
+    assert running.uploads == [], f"the folder was uploaded again: {running.uploads}"
 
 
 async def test_a_folder_moved_in_from_outside_is_uploaded_whole(running: Live, tmp_path: Path):

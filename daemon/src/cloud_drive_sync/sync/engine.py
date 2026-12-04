@@ -144,6 +144,24 @@ class _ExactPresence:
         return False
 
 
+def _chain_moves(moves: list[LocalChange]) -> list[LocalChange]:
+    """Compose consecutive renames of one folder: A to B, then B to C, is A to C.
+
+    Applied one at a time, the first move found its destination already gone and
+    was skipped, and the second found no stored entry for B, so C was uploaded as
+    a new folder and the remote kept the old one (#73). A rename back to the
+    start cancels out.
+    """
+    chained: list[LocalChange] = []
+    for mv in moves:
+        prev = next((c for c in chained if c.dest_path == mv.path), None)
+        if prev is not None:
+            prev.dest_path = mv.dest_path
+        else:
+            chained.append(LocalChange(mv.change_type, mv.path, mv.is_directory, mv.dest_path))
+    return [c for c in chained if c.path != c.dest_path]
+
+
 def _remote_mtime(remote_info: dict | None) -> float:
     """The remote modification time as a timestamp, or 0 when it is unknown.
 
@@ -195,6 +213,9 @@ class PairStatus:
     # Local changes seen while the daemon was writing the path itself. They are
     # checked again once the write ends: one may be a user's edit (#77).
     held_skips: dict[str, LocalChange] = field(default_factory=dict)
+    # A folder move whose destination was already gone when its batch ran: the
+    # folder was renamed again, and that rename comes in a later batch (#73).
+    carried_moves: list[LocalChange] = field(default_factory=list)
 
     def pause(self) -> None:
         self.paused = True
@@ -950,10 +971,12 @@ class SyncEngine:
         Returns the changes left to plan, and whether any stored path changed.
         """
         moves = [c for c in changes if c.change_type == ChangeType.MOVED and c.dest_path]
-        if not moves:
+        carried, ps.carried_moves = ps.carried_moves, []
+        if not moves and not carried:
             return changes, False
 
         rest = [c for c in changes if c not in moves]
+        moves = _chain_moves(carried + moves)
         settled: list[str] = []
         moved_any = False
 
@@ -968,6 +991,11 @@ class SyncEngine:
 
             settled.append(src)
             dest_taken = any(p == dest or p.startswith(dest + "/") for p in stored_entries)
+            if stored.remote_id and not dest_taken and not (local_root / dest).exists() and mv not in carried:
+                # Renamed again before this batch ran. The next rename arrives in
+                # a later batch; keep this one to chain with it, once.
+                ps.carried_moves.append(mv)
+                continue
             if not stored.remote_id or not (local_root / dest).is_dir() or dest_taken:
                 log.warning(
                     "Not moving folder %s -> %s on the remote (remote id: %s, "
