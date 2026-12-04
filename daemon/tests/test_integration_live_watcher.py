@@ -259,6 +259,41 @@ async def test_two_identical_new_folders_are_not_guessed_between(running: Live):
     assert running.client._files[folder_id]["name"] == "folder", "the daemon guessed which copy was the move"
 
 
+async def test_windows_reports_a_deleted_folder_as_a_file_and_only_the_new_files(running: Live):
+    """#73: on Windows a deleted folder cannot be inspected, so watchdog calls it a
+    file, and the new folder may arrive only as events for the files in it."""
+    from cloud_drive_sync.local.watcher import ChangeType as T
+    from cloud_drive_sync.local.watcher import LocalChange as C
+
+    folder_id = await _inject_after_rename(running, [
+        C(T.DELETED, "folder", False), C(T.DELETED, "folder/inner.txt"),
+        C(T.CREATED, "final/inner.txt"), C(T.CREATED, "final/sub/deep.txt"),
+    ])
+    await _moved_to_final(running, folder_id)
+
+
+async def test_an_edit_between_a_download_and_its_hash_is_uploaded(running: Live):
+    """The download read the file back after writing it. An edit landing between
+    the two became the synced version, and was never uploaded (seen on macOS CI)."""
+    from cloud_drive_sync.local.watcher import ChangeType, LocalChange
+
+    real_download = running.ops.download_file
+    ps = running.engine._pairs["pair_0"]
+
+    async def edit_right_after_write(remote_id, local_path, *a, **k):
+        result = await real_download(remote_id, local_path, *a, **k)
+        Path(local_path).write_text("edited before the hash")
+        await ps.watcher.changes.put(LocalChange(ChangeType.MODIFIED, "seed.txt"))
+        return result
+
+    running.ops.download_file = edit_right_after_write  # type: ignore[method-assign]
+    (running.remote / "seed.txt").write_text("remote edit")
+
+    await _until(lambda: _read(running.remote / "seed.txt") == "edited before the hash",
+                 "the edit made during the download was never uploaded")
+    assert _read(running.local / "seed.txt") == "edited before the hash"
+
+
 async def test_a_folder_moved_in_from_outside_is_uploaded_whole(running: Live, tmp_path: Path):
     outside = tmp_path / "outside"
     (outside / "nested").mkdir(parents=True)

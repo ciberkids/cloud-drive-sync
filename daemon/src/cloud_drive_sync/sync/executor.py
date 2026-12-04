@@ -556,6 +556,15 @@ class SyncExecutor:
         if hasattr(self._drive_client, 'hash_field'):
             hash_field = self._drive_client.hash_field
 
+        # The file was read back after it was written, so an edit made in between
+        # would be recorded as the synced version, and the edit itself never
+        # uploaded. Where the remote hash is an MD5 it says what was downloaded:
+        # the base is that, and the edit shows as a local change.
+        downloaded_md5 = (action.remote_info or {}).get("md5Checksum") if hash_field == "md5Checksum" else None
+        if downloaded_md5 and md5 != downloaded_md5:
+            log.info("%s changed while it was downloaded; keeping the edit as a local change", action.path)
+            md5 = downloaded_md5
+
         now = datetime.now(UTC)
         entry = SyncEntry(
             path=action.path,

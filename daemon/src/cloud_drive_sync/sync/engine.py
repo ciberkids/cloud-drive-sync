@@ -994,23 +994,40 @@ class SyncEngine:
         files: the new folder must hold exactly the files stored under the old
         one, same relative names and same MD5s, and only one candidate may match.
         """
-        created = [
-            c for c in changes
-            if c.change_type == ChangeType.CREATED and c.is_directory
-            and c.path not in stored_entries and (local_root / c.path).is_dir()
-        ]
+        def is_stored_folder(path: str) -> bool:
+            # Not the event's is_directory: on Windows a deleted path cannot be
+            # inspected, so watchdog reports a deleted folder as a file.
+            return path in stored_entries and any(p.startswith(path + "/") for p in stored_entries)
+
+        def new_folder_of(path: str) -> str | None:
+            """The topmost untracked folder that holds ``path``, if any."""
+            parts = path.split("/")
+            for i in range(1, len(parts) + 1):
+                top = "/".join(parts[:i])
+                if top not in stored_entries:
+                    return top if (local_root / top).is_dir() else None
+            return None
+
+        # The new folder may arrive only as events for the files in it.
+        created_dirs: dict[str, LocalChange | None] = {}
+        for c in changes:
+            if c.change_type != ChangeType.CREATED:
+                continue
+            top = new_folder_of(c.path)
+            if top is not None and (top == c.path or top not in created_dirs):
+                created_dirs[top] = c if top == c.path else created_dirs.get(top)
+        created = [LocalChange(ChangeType.CREATED, top, True) for top in created_dirs]
         if not created:
             return changes
         gone: list[tuple[str, LocalChange]] = []
         for c in [*changes, *ps.carried_moves]:
-            if c.change_type == ChangeType.DELETED and c.is_directory:
+            if c.change_type == ChangeType.DELETED:
                 src = c.path
-            elif c.change_type == ChangeType.MOVED and c.is_directory and c.dest_path \
-                    and not (local_root / c.dest_path).exists():
+            elif c.change_type == ChangeType.MOVED and c.dest_path and not (local_root / c.dest_path).exists():
                 src = c.path
             else:
                 continue
-            if src in stored_entries and not (local_root / src).exists():
+            if is_stored_folder(src) and not (local_root / src).exists():
                 gone.append((src, c))
         if not gone:
             return changes
@@ -1050,7 +1067,10 @@ class SyncEngine:
             if len(matches) != 1:
                 continue
             dest = matches[0]
-            consumed.update({id(dest), id(change)})
+            consumed.add(id(change))
+            if created_dirs.get(dest.path) is not None:
+                consumed.add(id(created_dirs[dest.path]))
+            created = [c for c in created if c is not dest]
             if change in ps.carried_moves:
                 ps.carried_moves.remove(change)
             replaced.append(LocalChange(ChangeType.MOVED, src, True, dest.path))
