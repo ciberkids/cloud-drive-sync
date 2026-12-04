@@ -130,6 +130,16 @@ async def test_a_folder_renamed_twice_in_quick_succession_is_moved_not_reuploade
     again and the remote kept the folder under the middle name.
     """
     folder_before = {p: i for p, i in (await running.stored()).items() if p.startswith("folder")}
+    # What the engine received, printed on failure: the event shape differs by OS.
+    engine = running.engine
+    seen: list[tuple] = []
+    real_apply = engine._apply_local_folder_moves
+
+    async def recording(ps, changes, *a, **k):
+        seen.append(tuple((c.change_type.value, c.path, c.dest_path, c.is_directory) for c in changes))
+        return await real_apply(ps, changes, *a, **k)
+
+    engine._apply_local_folder_moves = recording  # type: ignore[method-assign]
     (running.local / "folder").rename(running.local / "middle")
     (running.local / "middle").rename(running.local / "final")
 
@@ -143,9 +153,9 @@ async def test_a_folder_renamed_twice_in_quick_succession_is_moved_not_reuploade
     await asyncio.sleep(QUIET)
 
     after = await running.stored()
-    assert not any(p.startswith(("folder", "middle")) for p in after), sorted(after)
+    assert not any(p.startswith(("folder", "middle")) for p in after), (sorted(after), seen)
     for old, remote_id in folder_before.items():
-        assert after["final" + old[len("folder"):]] == remote_id, f"{old} changed remote id"
+        assert after["final" + old[len("folder"):]] == remote_id, f"{old} changed remote id; batches seen: {seen}"
     assert running.client._files[folder_before["folder"]]["name"] == "final"
     assert running.uploads == [], f"the folder was uploaded again: {running.uploads}"
 
