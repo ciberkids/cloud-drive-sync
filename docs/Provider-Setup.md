@@ -366,7 +366,11 @@ To add the account from the web UI or the desktop app:
 
 The daemon keeps the sign-in in its encrypted credentials file: the account and the token cache. After a restart, it does not ask for a new code. It refreshes the token on its own and saves each new token in the same file. It writes no other token file.
 
-If the sign-in can no longer refresh, the account shows as disconnected, and the log tells you to sign in again. For example, this occurs after you revoke the app's access. To sign in again, add the account again.
+If the credentials file has no saved sign-in, the account shows as disconnected, and the log tells you to sign in again. A file written by v2.7.2 or earlier has no saved sign-in.
+
+If Microsoft refuses to refresh the token, the sync of the account fails, and the log tells you to sign in again. For example, this occurs after you revoke the app's access.
+
+To sign in again, add the account again.
 
 The daemon accepts personal Microsoft accounts and work or school accounts.
 

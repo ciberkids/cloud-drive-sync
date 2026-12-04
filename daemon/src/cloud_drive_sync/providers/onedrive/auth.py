@@ -358,5 +358,15 @@ class OneDriveAuth(AuthProvider):
         return about.get("user", {}).get("emailAddress", "unknown")
 
     def _build_credential(self, creds: dict[str, Any]) -> Any:
-        """A credential that gets tokens from the saved sign-in, never by prompting."""
+        """A credential that gets tokens from the saved sign-in, never by prompting.
+
+        A file with no saved sign-in (one written before #102) is refused here,
+        offline, so the daemon registers no client and the account shows as
+        disconnected. The credential itself is lazy and would have looked fine.
+        """
+        if not creds.get("authentication_record") or not creds.get("token_cache"):
+            raise OneDriveSignInRequired(
+                "This OneDrive account has no saved sign-in. Sign in again: "
+                "cloud-drive-sync-daemon account add --provider onedrive"
+            )
         return _MsalCredential(creds)

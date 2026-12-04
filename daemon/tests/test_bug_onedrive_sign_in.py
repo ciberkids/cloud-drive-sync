@@ -152,6 +152,21 @@ async def test_shutdown_stops_the_wait_and_saves_nothing(daemon, fake_msal):
     assert daemon.completed == []
 
 
+async def test_the_daemons_shutdown_cancels_the_wait(daemon, fake_msal, monkeypatch, tmp_path):
+    """The wiring, not only the method: _shutdown() calls it first."""
+    # _shutdown removes the PID file; never the real one.
+    monkeypatch.setattr("cloud_drive_sync.daemon.pid_path", lambda: tmp_path / "claude-test.pid")
+    result = await asyncio.to_thread(_start, daemon)
+    fake_msal.waiting.wait(2)
+
+    await daemon._shutdown()
+
+    assert daemon._auth_status(result["state"])["status"] == "cancelled"
+    fake_msal.approve.set()
+    await asyncio.sleep(0.1)
+    assert daemon.completed == []
+
+
 async def test_the_wait_is_a_daemon_thread_not_the_executor(daemon, fake_msal):
     """asyncio.to_thread threads are joined at exit: a 15-minute wait would hang it."""
     await asyncio.to_thread(_start, daemon)

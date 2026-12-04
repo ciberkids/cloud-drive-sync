@@ -636,22 +636,13 @@ curl -b jar http://localhost:8080/api/status
 
 ### Adding accounts via Web UI
 
-When you click **Add Account** in the web UI, the daemon runs the headless auth flow in the background. Since the auth prompts appear in the daemon's stdout (not in the browser), follow these steps:
+The web UI shows each sign-in step on the **Accounts** page. You do not need the daemon's log.
 
-1. Click **Add Account** in the web UI — the button shows "Authenticating..."
-2. In another terminal, check the daemon logs for the authorization URL:
-   ```bash
-   # Docker
-   docker logs -f cloud-drive-sync
+- **Google Drive, Dropbox, Box:** the page shows a sign-in link. Open it, allow access, then paste the redirect URL or the code into the page.
+- **OneDrive:** the page shows a link and a code. Open the link on any device and type the code. The page shows the account when you approve. Refer to [Provider Setup](Provider-Setup#onedrive-azure-ad).
+- **Nextcloud:** type the server URL, the username and an app password.
 
-   # Docker Compose
-   docker compose logs -f daemon
-
-   # Local
-   # The URL prints directly in the terminal running the daemon
-   ```
-3. Open the authorization URL in your browser and complete sign-in
-4. The web UI updates automatically when auth completes
+> **CAUTION:** If the daemon runs in a terminal (`start --foreground`), Google Drive, Dropbox and Box ask for the code in that terminal, not in the page. The page then waits. To get the two-step flow in the page, start the daemon without `--foreground`, as a service, or in Docker without `-it`. These have no terminal.
 
 ### Example curl commands
 

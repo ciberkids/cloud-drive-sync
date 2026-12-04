@@ -126,13 +126,40 @@ async def test_creating_the_client_makes_no_network_call(fake_msal, creds_dir):
 async def test_without_a_saved_cache_the_answer_is_sign_in_again(
     fake_msal, creds_dir, saved, capsys
 ):
-    client = await od_auth.OneDriveAuth().create_client(saved)
-
+    # Refused when the client is built, so the daemon's startup registers no
+    # client and the account shows as disconnected, not as connected and failing.
     with pytest.raises(od_auth.OneDriveSignInRequired, match="account add --provider onedrive"):
-        await client._get_token()
+        await od_auth.OneDriveAuth().create_client(saved)
 
     assert fake_msal.device_flows == [], "a device code was started in the background"
+    assert fake_msal.apps == [], "checking the saved sign-in needed the network"
     assert capsys.readouterr().out == ""
+
+
+async def test_an_account_without_a_saved_sign_in_shows_as_disconnected(
+    fake_msal, creds_dir, monkeypatch
+):
+    from cloud_drive_sync.config import Account
+    from cloud_drive_sync.daemon import Daemon
+    from cloud_drive_sync.providers.registry import get
+
+    # The real msal is absent here, so the provider registered as unavailable,
+    # and the daemon would skip the account before building anything.
+    monkeypatch.setattr(get("onedrive"), "available", True)
+    monkeypatch.setattr(
+        od_auth.OneDriveAuth,
+        "load_credentials",
+        lambda self, account_id: {"type": "device_code", "client_id": CLIENT_ID, "token": "old"},
+    )
+    clients: dict = {}
+    account = Account(email="someone@outlook.com", provider="onedrive")
+
+    with pytest.raises(od_auth.OneDriveSignInRequired):
+        await Daemon()._load_account_client(account, clients, None, None)
+
+    # The caller logs it and moves on; list_accounts reports no client as
+    # "disconnected".
+    assert clients == {}
 
 
 async def test_a_network_failure_is_not_reported_as_sign_in_again(fake_msal, creds_dir):
