@@ -239,7 +239,7 @@ async def restartable(request, tmp_path: Path):
         engines.append(await start())
         return engines[-1]
 
-    yield {"local": local, "remote": remote, "calls": calls, "restart": restart, "remote_edit": remote_edit}
+    yield {"local": local, "remote": remote, "calls": calls, "restart": restart, "remote_edit": remote_edit, "db": db}
     for e in engines:
         await e.stop()
     await db.close()
@@ -287,3 +287,59 @@ async def test_a_local_delete_does_not_trash_a_remote_edit_made_meanwhile(restar
     await _until(lambda: _read(restartable["local"] / "doc.txt") == "v2 remote, while stopped",
                  "the remote edit was deleted instead of downloaded")
     assert _read(restartable["remote"] / "doc.txt") == "v2 remote, while stopped"
+
+
+async def _mark_conflict_as_v271_did(db, path: str) -> None:
+    """Before #89, a live edit on Dropbox, OneDrive and Box only set this state."""
+    entry = await db.get_sync_entry(path, "pair_0")
+    entry.state = FileState.CONFLICT
+    await db.upsert_sync_entry(entry)
+
+
+async def test_an_upgrade_from_v271_uploads_an_edit_its_live_bug_only_marked(restartable):
+    """The first start after the upgrade must not turn the stale mark into a conflict.
+
+    With keep_both that copied the edit aside and downloaded the old remote
+    version over the original name; with remote_wins the edit was lost.
+    """
+    (restartable["local"] / "doc.txt").write_text("edited under v2.7.1")
+    await _mark_conflict_as_v271_did(restartable["db"], "doc.txt")
+
+    await restartable["restart"]()
+
+    await _until(lambda: _read(restartable["remote"] / "doc.txt") == "edited under v2.7.1",
+                 "the edit was not uploaded")
+    assert _read(restartable["local"] / "doc.txt") == "edited under v2.7.1"
+    assert _copies(restartable["local"]) == [], "a stale mark became a conflict copy"
+    entry = await restartable["db"].get_sync_entry("doc.txt", "pair_0")
+    assert entry.state == FileState.SYNCED, "the stale mark was not repaired"
+
+
+async def test_after_the_upgrade_a_stale_mark_does_not_turn_the_next_live_edit_into_a_conflict(restartable):
+    await _mark_conflict_as_v271_did(restartable["db"], "keep.txt")
+    await restartable["restart"]()
+    await asyncio.sleep(1.0)
+
+    (restartable["local"] / "keep.txt").write_text("edited live")
+
+    await _until(lambda: _read(restartable["remote"] / "keep.txt") == "edited live",
+                 "a live edit on a stale-marked file was not uploaded")
+    assert _copies(restartable["local"]) == []
+
+
+async def test_on_an_ask_user_pair_a_stale_mark_is_recorded_not_hidden(restartable, monkeypatch):
+    """Held with no record, the file would stay out of sync with nothing to answer."""
+    await _mark_conflict_as_v271_did(restartable["db"], "keep.txt")
+    from cloud_drive_sync.sync import engine as engine_module
+
+    real_init = engine_module.SyncEngine.__init__
+
+    def ask_user_init(self, config, *a, **k):
+        config.sync.conflict_strategy = "ask_user"
+        real_init(self, config, *a, **k)
+
+    monkeypatch.setattr(engine_module.SyncEngine, "__init__", ask_user_init)
+    await restartable["restart"]()
+
+    recorded = [c.path for c in await restartable["db"].get_unresolved_conflicts()]
+    assert recorded == ["keep.txt"]

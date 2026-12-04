@@ -172,9 +172,18 @@ def test_planner_still_finds_a_real_conflict_when_hashes_are_not_comparable():
     assert a.action == ActionType.CONFLICT
 
 
-def test_planner_treats_an_entry_marked_conflict_as_diverged():
+def test_a_stale_conflict_mark_is_not_divergence():
+    """Up to v2.7.1 this bug set the mark on every live edit. Taken as divergence,
+    the first edit after an upgrade became a conflict; ask_user pairs are held
+    before this point instead."""
     [a] = plan_continuous_sync([LOCAL_EDIT], _stored(state=FileState.CONFLICT), comparable_hashes=False)
-    assert a.action == ActionType.CONFLICT
+    assert a.action == ActionType.UPLOAD
+
+
+def test_an_ask_user_pair_still_holds_a_marked_entry():
+    [a] = plan_continuous_sync([LOCAL_EDIT], _stored(state=FileState.CONFLICT), comparable_hashes=False,
+                               hold_conflicts=True)
+    assert a.action == ActionType.NOOP
 
 
 def test_md5_providers_keep_the_base_mismatch_check():

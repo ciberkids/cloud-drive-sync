@@ -184,8 +184,9 @@ def needs_content_check(local: LocalFileInfo, remote_hash: str | None, stored: S
     """
     if stored is None or not stored.local_md5 or not stored.remote_md5:
         return True
-    if stored.state == FileState.CONFLICT:
-        return True
+    # Not the CONFLICT state: up to v2.7.1 every live edit on Dropbox, OneDrive
+    # and Box only set it (#89), so it marks no real divergence, and forcing a
+    # content check turned the first edit after an upgrade into a conflict copy.
     return local.md5 != stored.local_md5 and remote_hash != stored.remote_md5
 
 
@@ -460,9 +461,13 @@ def _local_edit_unsynced(change: dict[str, Any], stored: SyncEntry | None) -> bo
 
 
 def _base_diverged(stored: SyncEntry, comparable_hashes: bool) -> bool:
-    """Whether the stored base already records the two sides as different."""
-    if stored.state == FileState.CONFLICT:
-        return True
+    """Whether the stored base already records the two sides as different.
+
+    The CONFLICT state does not count. Only ask_user pairs mark a conflict now,
+    and the planner holds those before it gets here; on any other pair the state
+    is left over from v2.7.1 and earlier, where every live edit on Dropbox,
+    OneDrive and Box set it (#89).
+    """
     return comparable_hashes and stored.local_md5 != stored.remote_md5
 
 

@@ -14,7 +14,13 @@ from typing import Any
 
 from cloud_drive_sync.config import Config, SyncPair
 from cloud_drive_sync.db.database import Database
-from cloud_drive_sync.db.models import ChangeToken, ConflictRecord, SyncEntry, SyncLogEntry
+from cloud_drive_sync.db.models import (
+    ChangeToken,
+    ConflictRecord,
+    FileState,
+    SyncEntry,
+    SyncLogEntry,
+)
 from cloud_drive_sync.drive.changes import ChangePoller, RemoteChange
 from cloud_drive_sync.drive.client import DriveClient
 from cloud_drive_sync.drive.operations import FileOperations
@@ -488,6 +494,7 @@ class SyncEngine:
             # Load stored state — needed for locally-deleted file detection and
             # upload_only orphan reconcile (avoids a second DB round-trip below).
             stored_entries = {e.path: e for e in await self._db.get_all_entries(pair_id)}
+            await self._settle_stale_conflict_marks(ps, stored_entries)
 
             # Plan — pass provider-specific settings
             native_mimes = None
@@ -691,6 +698,32 @@ class SyncEngine:
                 action="sync", path="", pair_id=pair_id,
                 status="error", detail=f"Sync failed: {exc}",
             ))
+
+    async def _settle_stale_conflict_marks(self, ps: PairStatus, stored_entries: dict[str, SyncEntry]) -> None:
+        """Deal with CONFLICT marks that no conflict record explains.
+
+        Up to v2.7.1, every live edit on Dropbox, OneDrive and Box only set the
+        CONFLICT state (#89), and no conflict was ever recorded (#75). On a pair
+        that does not ask, such a mark means nothing: it is cleared, and the
+        stored hashes decide. On an ask_user pair it is recorded, so it shows in
+        the Conflicts list instead of holding the file out of sync unseen.
+        """
+        recorded = {c.path for c in await self._db.get_unresolved_conflicts(ps.pair_id)}
+        strategy = ps.pair.conflict_strategy or self._config.sync.conflict_strategy
+        for entry in stored_entries.values():
+            if entry.state != FileState.CONFLICT or entry.path in recorded:
+                continue
+            if strategy == "ask_user":
+                await self._db.add_conflict(ConflictRecord(
+                    path=entry.path,
+                    pair_id=ps.pair_id,
+                    local_md5=entry.local_md5 or "",
+                    remote_md5=entry.remote_md5 or "",
+                ))
+            else:
+                entry.state = FileState.SYNCED
+                await self._db.upsert_sync_entry(entry)
+                log.info("Cleared a stale conflict mark on %s", entry.path)
 
     async def _same_content(
         self,
