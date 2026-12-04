@@ -114,17 +114,39 @@ class SyncExecutor:
             return []
 
         log.info("Executing %d sync actions", len(real_actions))
-        # Real Tasks rather than bare coroutines, so cancel_all() has something to
-        # cancel. gather() on coroutines wraps them itself and gives us no handle.
-        tasks = [asyncio.create_task(self._execute_one(action)) for action in real_actions]
-        self._inflight.update(tasks)
-        try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        finally:
-            self._inflight.difference_update(tasks)
+        # Folder deletions run after the rest of the batch. Run alongside it, a
+        # folder delete removed the children whose own deletes then failed with
+        # "not found" (Box, and the providers that address by path), and a local
+        # folder's safe delete raced the child deletes inside it.
+        later_ids = {
+            id(a) for a in real_actions
+            if a.is_directory and a.action in (ActionType.DELETE_REMOTE, ActionType.DELETE_LOCAL)
+        }
+        phases = [
+            [a for a in real_actions if id(a) not in later_ids],
+            [a for a in real_actions if id(a) in later_ids],
+        ]
+        ordered: list[SyncAction] = []
+        results: list = []
+        for phase in phases:
+            if not phase:
+                continue
+            ordered += phase
+            if self._stopped:
+                # Stopped during the first phase: the rest is not started.
+                results += [asyncio.CancelledError() for _ in phase]
+                continue
+            # Real Tasks rather than bare coroutines, so cancel_all() has something
+            # to cancel. gather() on coroutines wraps them itself and gives no handle.
+            tasks = [asyncio.create_task(self._execute_one(action)) for action in phase]
+            self._inflight.update(tasks)
+            try:
+                results += await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                self._inflight.difference_update(tasks)
 
         failed: list[SyncAction] = []
-        for action, result in zip(real_actions, results):
+        for action, result in zip(ordered, results):
             if isinstance(result, asyncio.CancelledError):
                 # Emergency stop, not a failure. Left unlogged as an error so the
                 # activity log does not fill with noise from one stop press.
@@ -693,7 +715,12 @@ class SyncExecutor:
             if action.stored_entry:
                 await self._db.delete_sync_entry(action.path, self._pair_id)
             return
-        await self._ops.delete_remote(remote_id, trash=True)
+        if action.is_directory and hasattr(self._ops, "delete_remote_folder"):
+            # Box keeps folders apart from files (#97); the other providers
+            # delete a folder with the same call as a file.
+            await self._ops.delete_remote_folder(remote_id)
+        else:
+            await self._ops.delete_remote(remote_id, trash=True)
         await self._db.delete_sync_entry(action.path, self._pair_id)
         # Also clean up any child entries if this was a directory
         await self._db.delete_sync_entries_by_prefix(action.path, self._pair_id)

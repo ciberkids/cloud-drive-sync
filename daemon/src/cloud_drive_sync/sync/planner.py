@@ -544,6 +544,7 @@ def plan_continuous_sync(
                             path,
                             stored_entry=stored,
                             reason="local deletion",
+                            is_directory=bool(is_dir),
                         )
                     )
             else:  # remote deletion

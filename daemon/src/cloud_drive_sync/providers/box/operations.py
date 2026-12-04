@@ -156,6 +156,11 @@ class BoxFileOps(CloudFileOps):
         )
         return local_path, avg_speed, size, elapsed
 
+    async def delete_remote_folder(self, remote_id: str) -> None:
+        """Delete a folder: on Box that is a separate endpoint (#97)."""
+        await self._client.delete_folder(remote_id)
+        log.info("Trashed remote folder %s", remote_id)
+
     async def delete_remote(self, remote_id: str, trash: bool = True) -> None:
         if trash:
             await self._client.trash_file(remote_id)

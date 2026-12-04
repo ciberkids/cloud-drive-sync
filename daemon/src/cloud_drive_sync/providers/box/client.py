@@ -268,8 +268,21 @@ class BoxClient(CloudClient):
 
     @async_retry(max_retries=3, base_delay=1.0)
     async def trash_file(self, file_id: str) -> dict[str, Any]:
-        trashed = await self._run(self._client.trashed_files.trash_file, file_id)
-        return _normalize_item(trashed)
+        # box-sdk-gen has no "trash" call: trashed_files only gets, restores and
+        # purges. Deleting a file moves it to the trash, unless the enterprise is
+        # set to delete permanently. The old call did not exist, so every remote
+        # delete on Box failed (#97).
+        await self._run(self._client.files.delete_file_by_id, file_id)
+        return {"id": file_id, "trashed": True}
+
+    @async_retry(max_retries=3, base_delay=1.0)
+    async def delete_folder(self, folder_id: str) -> None:
+        """Move a folder, with everything in it, to the trash.
+
+        A folder id is not a file id on Box, so files.delete_file_by_id cannot
+        delete a folder (#97).
+        """
+        await self._run(self._client.folders.delete_folder_by_id, folder_id, recursive=True)
 
     @async_retry(max_retries=3, base_delay=1.0)
     async def get_about(self) -> dict[str, Any]:
