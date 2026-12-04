@@ -24,7 +24,7 @@ SOURCES = {
     "tls": ([], set()),  # used by every provider through requests and httpx
     "gdrive": (["providers/gdrive", "auth", "drive"], {"googleapiclient", "google", "google_auth_oauthlib"}),
     "dropbox": (["providers/dropbox"], {"dropbox"}),
-    "onedrive": (["providers/onedrive"], {"azure", "msgraph", "httpx"}),
+    "onedrive": (["providers/onedrive"], {"msal", "azure", "msgraph", "httpx"}),
     "nextcloud": (["providers/nextcloud"], {"nc_py_api", "httpx"}),
     "box": (["providers/box"], {"box_sdk_gen"}),
     "mcp": (["mcp"], {"mcp", "uvicorn", "starlette"}),

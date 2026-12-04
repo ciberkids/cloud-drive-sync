@@ -135,7 +135,7 @@ Authentication in headless mode works without a local browser — the daemon pri
 ```bash
 pip install cloud-drive-sync[nextcloud]      # includes nc-py-api
 pip install cloud-drive-sync[dropbox]        # includes dropbox SDK
-pip install cloud-drive-sync[onedrive]       # includes azure-identity + httpx
+pip install cloud-drive-sync[onedrive]       # includes msal + httpx
 pip install cloud-drive-sync[box]            # includes box-sdk-gen
 pip install cloud-drive-sync[all-providers]  # everything at once
 ```

@@ -311,7 +311,7 @@ The daemon also requests `offline_access` at sign-in.
 cloud-drive-sync account add --provider onedrive
 ```
 
-Enter your **Client ID** from step 6 when prompted. The browser opens for the Microsoft sign-in flow.
+Enter your **Client ID** from step 6 when prompted. The daemon always uses the device code flow, with or without `--headless`. Refer to the next section.
 
 ### Headless / Device code flow
 
@@ -337,6 +337,16 @@ To add the account:
 5. Sign in with your Microsoft account and click **Approve**.
 
 The daemon finds the approval automatically. You do not paste anything.
+
+### After a restart
+
+The daemon keeps the sign-in in its encrypted credentials file: the account and the token cache. After a restart, it does not ask for a new code. It refreshes the token on its own and saves each new token in the same file. It writes no other token file.
+
+If the sign-in can no longer refresh, the account shows as disconnected, and the log tells you to sign in again. For example, this occurs after you revoke the app's access. To sign in again, add the account again.
+
+The daemon accepts personal Microsoft accounts and work or school accounts.
+
+> **NOTE:** Up to v2.7.2, the OneDrive sign-in did not work. The daemon asked Microsoft for a reserved scope, which the sign-in library refuses. It also kept only the first token, so each restart needed a new code ([#102](https://github.com/ciberkids/cloud-drive-sync/issues/102)).
 
 ---
 
@@ -413,8 +423,8 @@ To add the account without a browser on the daemon machine:
 
 ## Troubleshooting
 
-**"redirect_uri_mismatch" error (OneDrive)**
-The redirect URI in your app registration is not the same as the URI that the daemon sends. The OneDrive browser flow sends `http://localhost:8400`. Make sure that you added exactly this URI, with no trailing slash. Dropbox uses no redirect URI. For Box, the daemon sends no redirect URI, so Box uses the URI in your app configuration.
+**"redirect_uri_mismatch" error**
+The redirect URI in your app registration is not the same as the URI that the daemon sends. OneDrive and Dropbox use no redirect URI: OneDrive uses the device code flow. For Box, the daemon sends no redirect URI, so Box uses the URI in your app configuration.
 
 **Google "access_denied" after clicking Allow**
 Organization policies on the Google account can block OAuth apps. Try with a personal Gmail account, or ask a Google Workspace admin to approve the app.

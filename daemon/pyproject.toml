@@ -24,7 +24,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dropbox = ["dropbox>=12.0.0"]
-onedrive = ["azure-identity>=1.15.0", "httpx>=0.25.0"]
+# msal, not azure-identity: the provider needs the token cache in its own
+# encrypted file and a device-code wait it can stop, which msal's public API has
+# and azure-identity's does not (#102). azure-identity is a wrapper around msal.
+onedrive = ["msal>=1.24.0", "httpx>=0.25.0"]
 # Bounded below the release that drops the sync Nextcloud class the provider
 # uses: 0.31.0 still has it but warns it is going (#103). Raise the bound only
 # after the provider moves to AsyncNextcloud, or after self-check passes on it.

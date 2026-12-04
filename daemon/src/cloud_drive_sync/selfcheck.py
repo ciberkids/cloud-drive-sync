@@ -58,13 +58,16 @@ def _probe_dropbox() -> None:
 
 def _probe_onedrive() -> None:
     import httpx
-    from azure.identity import DeviceCodeCredential
+    import msal
 
     import cloud_drive_sync.providers.onedrive as provider
 
     if not provider._available:
         raise ImportError("the OneDrive provider reports its SDK unavailable")
-    DeviceCodeCredential(client_id="00000000-0000-0000-0000-000000000000")
+    # Not a PublicClientApplication: building one fetches the authority's
+    # metadata over the network, and a self-check must work offline.
+    cache = msal.SerializableTokenCache()
+    cache.deserialize(cache.serialize())
     httpx.Client().close()
 
 
@@ -142,7 +145,7 @@ FEATURES: tuple[Feature, ...] = (
         _probe_gdrive,
     ),
     Feature("dropbox", "Dropbox", ("dropbox", "dropbox.exceptions", "dropbox.files"), _probe_dropbox),
-    Feature("onedrive", "OneDrive", ("azure.identity", "httpx"), _probe_onedrive),
+    Feature("onedrive", "OneDrive", ("msal", "httpx"), _probe_onedrive),
     Feature(
         "nextcloud",
         "Nextcloud",

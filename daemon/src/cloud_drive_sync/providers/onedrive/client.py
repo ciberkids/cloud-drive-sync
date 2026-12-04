@@ -98,8 +98,13 @@ class OneDriveClient(CloudClient):
         if self._access_token and time.monotonic() < self._token_expires:
             return self._access_token
 
+        from cloud_drive_sync.providers.onedrive.auth import SCOPES
+
         def _acquire():
-            return self._credential.get_token("https://graph.microsoft.com/.default")
+            # The sign-in's own scopes: a token cached for them does not answer a
+            # request for ".default" (measured), which sent every call to the
+            # network (#102).
+            return self._credential.get_token(*SCOPES)
 
         token_result = await asyncio.to_thread(_acquire)
         self._access_token = token_result.token
