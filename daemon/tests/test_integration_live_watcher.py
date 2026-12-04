@@ -201,24 +201,32 @@ async def test_a_path_the_daemon_is_changing_is_not_read_as_a_user_deletion(runn
     assert seed_id not in running.remote_deletes, "a held path was planned as a user deletion"
 
     ps.executor.release("seed.txt")
-    ps.executor._held_until.clear()  # skip the grace period
-    await ps.watcher.changes.put(LocalChange(ChangeType.DELETED, "seed.txt"))
+    # No new event: the one skipped during the hold is checked again (#77).
     await _until(lambda: seed_id in running.remote_deletes, "after release the deletion was never planned")
 
 
-def test_a_released_path_stays_held_for_the_grace_period():
+def test_a_path_is_held_until_every_hold_is_released():
     from cloud_drive_sync.sync.executor import SyncExecutor
 
     ex = SyncExecutor.__new__(SyncExecutor)
-    ex._held, ex._held_until = {}, {}
+    ex._held = {}
     ex.hold("a.txt")
     ex.hold("a.txt")
     ex.release("a.txt")
     assert ex.is_held("a.txt"), "released once of twice"
     ex.release("a.txt")
-    assert ex.is_held("a.txt"), "grace period"
-    ex._held_until["a.txt"] = time.monotonic() - 1
-    assert not ex.is_held("a.txt")
+    assert not ex.is_held("a.txt"), "no grace after the write: #77"
+
+
+async def test_an_edit_right_after_a_download_is_uploaded(running: Live):
+    """The 5 s hold after a download used to swallow it until the next start (#77)."""
+    (running.remote / "seed.txt").write_text("remote edit")
+    await _until(lambda: _read(running.local / "seed.txt") == "remote edit", "the remote edit was never downloaded")
+
+    (running.local / "seed.txt").write_text("my edit, right after")
+
+    await _until(lambda: _read(running.remote / "seed.txt") == "my edit, right after",
+                 "an edit made right after a download was never uploaded", deadline=8)
 
 
 @pytest.mark.parametrize("form", ["NFC", "NFD"])

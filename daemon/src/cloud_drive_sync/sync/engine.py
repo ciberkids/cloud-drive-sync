@@ -192,6 +192,9 @@ class PairStatus:
     # Remote changes in a batch the gate refused, kept for the next remote pass.
     # A change token cannot be rewound on every provider, so the changes are kept.
     deferred_remote: dict[str, RemoteChange] = field(default_factory=dict)
+    # Local changes seen while the daemon was writing the path itself. They are
+    # checked again once the write ends: one may be a user's edit (#77).
+    held_skips: dict[str, LocalChange] = field(default_factory=dict)
 
     def pause(self) -> None:
         self.paused = True
@@ -806,10 +809,11 @@ class SyncEngine:
                     ps.defer(first_change)
                 continue
 
-            if first_change is None and not ps.deferred:
+            released = self._take_released(ps)
+            if first_change is None and not ps.deferred and not released:
                 continue
 
-            changes: list[LocalChange] = []
+            changes: list[LocalChange] = list(released)
             if first_change is not None:
                 # Collect additional pending changes (batch window)
                 changes.append(first_change)
@@ -845,8 +849,11 @@ class SyncEngine:
                 for change in changes:
                     if ps.executor and ps.executor.is_held(change.path):
                         # The daemon is changing this path itself (a download, a
-                        # keep_both rename); what the watcher saw is its own work.
-                        log.debug("Skipping local change to %s: held by the daemon", change.path)
+                        # keep_both rename); what the watcher saw is its own work,
+                        # or the user's edit at the same moment. Checked again once
+                        # the write ends; the content decides which it was.
+                        log.debug("Deferring local change to %s: the daemon is writing it", change.path)
+                        ps.held_skips[change.path] = change
                         continue
                     exists = present(change.path)
                     if exists is None:
@@ -915,6 +922,14 @@ class SyncEngine:
             except Exception as exc:
                 log.exception("Error processing local changes batch (%d changes)", len(changes))
                 await self._report_failure(ps, "Local sync", exc)
+
+    @staticmethod
+    def _take_released(ps: PairStatus) -> list[LocalChange]:
+        """Changes skipped during one of the daemon's own writes that has ended."""
+        if not ps.held_skips or ps.executor is None:
+            return []
+        done = [p for p in ps.held_skips if not ps.executor.is_held(p)]
+        return [ps.held_skips.pop(p) for p in done]
 
     async def _apply_local_folder_moves(
         self,

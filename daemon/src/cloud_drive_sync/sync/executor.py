@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import time
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -63,12 +62,9 @@ class SyncExecutor:
         # reads exactly like a user deletion and would trash the remote copy
         # being downloaded. Counted, because two actions can hold one path.
         self._held: dict[str, int] = {}
-        self._held_until: dict[str, float] = {}
 
     # A path stays held this long after the daemon's own change ends: watcher
     # events are debounced, so the event for that change can arrive after it.
-    HOLD_GRACE = 5.0
-
     def hold(self, path: str) -> None:
         """Mark a local path as being changed by the daemon itself."""
         self._held[path] = self._held.get(path, 0) + 1
@@ -79,18 +75,17 @@ class SyncExecutor:
             self._held[path] = count
         else:
             self._held.pop(path, None)
-            self._held_until[path] = time.monotonic() + self.HOLD_GRACE
 
     def is_held(self, path: str) -> bool:
-        if path in self._held:
-            return True
-        until = self._held_until.get(path)
-        if until is None:
-            return False
-        if time.monotonic() < until:
-            return True
-        del self._held_until[path]
-        return False
+        """Whether the daemon is writing this path right now.
+
+        Only while the write runs. A 5 s grace after it used to apply too, and
+        a user's edit inside it was ignored until the next start (#77). It is not
+        needed: the stored entry is updated before the path is released, and a
+        deletion is decided from the disk, so a late event about the daemon's own
+        write plans nothing. The engine re-checks events skipped during a write.
+        """
+        return path in self._held
 
     @property
     def active_count(self) -> int:

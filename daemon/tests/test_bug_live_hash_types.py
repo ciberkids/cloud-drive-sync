@@ -24,7 +24,6 @@ from cloud_drive_sync.db.database import Database
 from cloud_drive_sync.db.models import FileState, SyncEntry
 from cloud_drive_sync.drive.mock_client import MockChangePoller, MockDriveClient, MockFileOperations
 from cloud_drive_sync.sync.engine import SyncEngine
-from cloud_drive_sync.sync.executor import SyncExecutor
 from cloud_drive_sync.sync.planner import ActionType, plan_continuous_sync
 from tests.live_harness import QUIET, _read, _until
 
@@ -139,9 +138,6 @@ async def test_a_download_records_the_provider_hash_so_the_next_edit_uploads(dro
     entry = await db.get_sync_entry("doc.txt", "pair_0")
     assert entry.remote_md5 and entry.remote_md5.startswith("ch-"), f"no provider hash stored: {entry.remote_md5!r}"
 
-    # Past the hold on a path the daemon just wrote (SyncExecutor.HOLD_GRACE);
-    # an edit inside that window is the separate issue #77.
-    await asyncio.sleep(SyncExecutor.HOLD_GRACE + 1)
     (local / "doc.txt").write_text("v3 local")
     await _until(lambda: _read(remote / "doc.txt") == "v3 local", "the edit after a download was never uploaded")
 

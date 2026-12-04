@@ -199,7 +199,7 @@ For Dropbox, OneDrive and Box, the daemon compares the files with each provider'
 - **Emergency stop** (`stop-activity`) stops the watcher. Local changes made during the stop are synced at the next start. A remote change to such a file is a conflict, as described above. It does not overwrite the local edit.
 - **No periodic rescan.** Between starts, the daemon relies on these change notifications. A change that the operating system does not report is synced at the next start.
 - **A folder renamed twice within about a second** (A to B, then B to C) is synced as a new folder C. Its files are uploaded again, and the old folder A stays on the remote.
-- **A file the daemon is writing** (a download, or a conflict copy made by `keep_both`) is ignored by the watcher during the write and for 5 seconds after it. If you edit the file in that time, the edit is synced at the next start.
+- **A file the daemon is writing** (a download, or a conflict copy made by `keep_both`): a change that the watcher reports during the write is checked again as soon as the write ends. The content decides whether it was your edit. Up to v2.7.1, an edit within 5 seconds after the write was synced only at the next start.
 
 ## Demo Mode
 
