@@ -1,6 +1,7 @@
 """HTTP REST API server wrapping the daemon's JSON-RPC handler."""
 
 import asyncio
+import html
 import json
 import time
 from dataclasses import asdict
@@ -607,9 +608,11 @@ class HttpServer:
         code = req.query.get("code", "")
         error = req.query.get("error", "")
         if error:
+            # Escaped: the query string is anyone's, and this page runs on the
+            # daemon's origin, where the web UI's session cookie lives.
             return web.Response(
                 text=f"<html><body style='background:#1c1c1e;color:#ff453a;font-family:sans-serif;padding:40px;text-align:center'>"
-                     f"<h2>Authorization Failed</h2><p>{error}</p>"
+                     f"<h2>Authorization Failed</h2><p>{html.escape(error)}</p>"
                      f"<p>You can close this tab.</p></body></html>",
                 content_type="text/html",
             )
@@ -626,7 +629,7 @@ class HttpServer:
         return web.Response(
             text=f"<html><body style='background:#1c1c1e;color:#30d158;font-family:sans-serif;padding:40px;text-align:center'>"
                  f"<h2>Authorization Successful</h2>"
-                 f"<p>Account <strong>{email}</strong> has been added.</p>"
+                 f"<p>Account <strong>{html.escape(str(email))}</strong> has been added.</p>"
                  f"<p>You can close this tab and return to the dashboard.</p>"
                  f"<script>setTimeout(()=>window.close(),3000)</script></body></html>",
             content_type="text/html",
