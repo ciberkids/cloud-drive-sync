@@ -173,6 +173,22 @@ def _is_hidden(path: str) -> bool:
     return any(part.startswith(".") for part in Path(path).parts)
 
 
+def needs_content_check(local: LocalFileInfo, remote_hash: str | None, stored: SyncEntry | None) -> bool:
+    """Whether the initial plan must compare a file's two copies directly.
+
+    With a usable stored base, each side is compared with its own half of it:
+    the local MD5 with ``local_md5``, the provider's hash with ``remote_md5``. That
+    decides a one-sided change without reading either file again. Only when there
+    is no base, or both sides moved away from it, does the content itself decide
+    between "in sync" and a conflict.
+    """
+    if stored is None or not stored.local_md5 or not stored.remote_md5:
+        return True
+    if stored.state == FileState.CONFLICT:
+        return True
+    return local.md5 != stored.local_md5 and remote_hash != stored.remote_md5
+
+
 def plan_initial_sync(
     local_files: dict[str, LocalFileInfo],
     remote_files: list[dict[str, Any]],
@@ -182,6 +198,9 @@ def plan_initial_sync(
     folder_mime: str | None = None,
     convert_native_docs: bool = False,
     stored_entries: dict[str, SyncEntry] | None = None,
+    hash_field: str = "md5Checksum",
+    same_content: dict[str, bool] | None = None,
+    hold_conflicts: bool = False,
 ) -> list[SyncAction]:
     """Plan actions for the very first sync (no stored state).
 
@@ -202,6 +221,19 @@ def plan_initial_sync(
         convert_native_docs: If True, generate DOWNLOAD for exportable native docs
             instead of skipping them.
         stored_entries: Previously persisted sync state keyed by path.
+        hash_field: The key the provider reports its content hash under:
+            md5Checksum for Drive and Nextcloud, content_hash, quickXorHash or
+            sha1 for Dropbox, OneDrive and Box. Reading md5Checksum for those
+            found no hash, so a file on both sides was never compared (#76).
+        same_content: For each path where ``needs_content_check`` is true, whether
+            the two copies hold the same bytes, by the provider's own algorithm.
+            The engine computes it, since it needs the file. Without it, MD5
+            providers compare ``local.md5`` directly; others plan a conflict.
+        hold_conflicts: An ask_user pair: a file marked CONFLICT is left alone.
+
+    #76: a file changed on one side only, while the daemon was stopped, is an
+    upload or a download, not a conflict. A file deleted locally but changed
+    remotely is downloaded, not deleted on the remote.
     """
     skip_mimes = native_doc_mimes if native_doc_mimes is not None else _GOOGLE_NATIVE_SKIP_MIMES
     fm = folder_mime if folder_mime is not None else FOLDER_MIME
@@ -248,7 +280,27 @@ def plan_initial_sync(
                 )
             else:
                 stored = stored_entries.get(path) if stored_entries else None
-                if stored and stored.remote_id and local_files:
+                remote_hash = remote.get(hash_field)
+                if (
+                    stored
+                    and stored.remote_id
+                    and local_files
+                    and stored.remote_md5
+                    and remote_hash
+                    and remote_hash != stored.remote_md5
+                ):
+                    # Deleted locally, but edited remotely since the last sync:
+                    # deleting the remote would lose that edit. Keep it.
+                    actions.append(
+                        SyncAction(
+                            ActionType.DOWNLOAD,
+                            path,
+                            remote_info=remote,
+                            stored_entry=stored,
+                            reason="deleted locally, but changed remotely since the last sync",
+                        )
+                    )
+                elif stored and stored.remote_id and local_files:
                     # Previously synced, missing locally with non-empty local tree →
                     # file was deleted locally, propagate deletion to remote.
                     actions.append(
@@ -269,11 +321,8 @@ def plan_initial_sync(
             if _is_folder(mime, fm) or local.is_dir:
                 actions.append(SyncAction(ActionType.NOOP, path, reason="folder in sync"))
                 continue
-            # Try the provider's hash field first, fall back to md5Checksum
-            remote_hash = remote.get("md5Checksum")
-            if remote_hash and local.md5 == remote_hash:
-                actions.append(SyncAction(ActionType.NOOP, path, reason="already in sync"))
-            elif remote_hash is None:
+            remote_hash = remote.get(hash_field)
+            if remote_hash is None:
                 if _is_native_doc(mime, skip_mimes):
                     continue
                 if convert_native_docs and mime in exportable_mimes:
@@ -282,6 +331,45 @@ def plan_initial_sync(
                     )
                     continue
                 continue
+
+            stored = stored_entries.get(path) if stored_entries else None
+            if hold_conflicts and stored is not None and stored.state == FileState.CONFLICT:
+                actions.append(SyncAction(ActionType.NOOP, path, stored_entry=stored, reason="conflict pending"))
+                continue
+
+            if stored is not None and not needs_content_check(local, remote_hash, stored):
+                local_changed = local.md5 != stored.local_md5
+                remote_changed = remote_hash != stored.remote_md5
+                if not local_changed and not remote_changed:
+                    actions.append(SyncAction(ActionType.NOOP, path, reason="already in sync"))
+                elif local_changed:
+                    actions.append(
+                        SyncAction(
+                            ActionType.UPLOAD,
+                            path,
+                            local_info=local,
+                            remote_info=remote,
+                            stored_entry=stored,
+                            reason="changed locally since the last sync",
+                        )
+                    )
+                else:
+                    actions.append(
+                        SyncAction(
+                            ActionType.DOWNLOAD,
+                            path,
+                            remote_info=remote,
+                            stored_entry=stored,
+                            reason="changed remotely since the last sync",
+                        )
+                    )
+                continue
+
+            same = (same_content or {}).get(path)
+            if same is None and hash_field == "md5Checksum":
+                same = local.md5 == remote_hash
+            if same:
+                actions.append(SyncAction(ActionType.NOOP, path, reason="already in sync"))
             else:
                 actions.append(
                     SyncAction(
@@ -289,7 +377,8 @@ def plan_initial_sync(
                         path,
                         local_info=local,
                         remote_info=remote,
-                        reason="initial sync md5 mismatch",
+                        stored_entry=stored,
+                        reason="initial sync: both copies differ",
                     )
                 )
 

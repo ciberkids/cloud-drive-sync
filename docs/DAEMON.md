@@ -175,6 +175,21 @@ With `remote_wins`, the remote decides. An edited file gets the remote version, 
 
 In a `download_only` pair, an edited file gets the remote version. A file whose remote copy was deleted stays on the local side. It is not uploaded, because the pair never uploads.
 
+### Changes made while the daemon is stopped
+
+At the next start, the daemon compares each file with the version it last synced, on each side separately. Thus it can tell which side changed.
+
+| While the daemon was stopped | At the next start |
+|---|---|
+| You edited a file locally | The daemon uploads it. |
+| The file was edited on the remote | The daemon downloads it. |
+| The file was edited on both sides | It is a conflict. The conflict strategy decides. If the two copies are the same, nothing happens. |
+| You deleted a file locally | The daemon moves the remote copy to the remote trash. [Delete protection](#delete-protection) applies. |
+| You deleted a file locally, and it was edited on the remote | The daemon downloads the remote version. It does not delete the remote edit. |
+| The file was deleted on the remote | The daemon uploads your local copy again. |
+
+For Dropbox, OneDrive and Box, the daemon compares the files with each provider's own hash. In v2.7.1 and earlier, a file present on both sides was not compared at all for these providers, so changes made while stopped were synced only when the file changed again.
+
 ### Limits
 
 - **Box:** folder renames are not supported yet. The move fails, the folder keeps its old name on Box, and nothing is deleted. The next start syncs the folder as described for changes made while the daemon is stopped. File renames use a different call and are not affected.

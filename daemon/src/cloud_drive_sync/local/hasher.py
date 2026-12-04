@@ -203,6 +203,26 @@ async def quickxor_hash(path: Path) -> str:
 
 
 # Map of algorithm name -> hash function for provider-agnostic usage
+def hashes_match(algorithm: str, local_hex: str, remote_value: str | None) -> bool:
+    """Whether a local digest (hex, from compute_hash) equals a provider's hash.
+
+    Providers report hex for md5, sha1 and content_hash, but OneDrive reports
+    quickXorHash in base64, so a direct comparison never matched there.
+    """
+    if not remote_value:
+        return False
+    remote = str(remote_value)
+    if algorithm == "quickxor":
+        import base64
+        import binascii
+
+        try:
+            remote = base64.b64decode(remote, validate=True).hex()
+        except (binascii.Error, ValueError):
+            pass
+    return local_hex.lower() == remote.lower()
+
+
 HASH_FUNCTIONS = {
     "md5": md5_hash,
     "sha1": sha1_hash,

@@ -464,6 +464,11 @@ class SyncEngine:
                 native_mimes = pair_client.native_doc_mimes
             if hasattr(pair_client, 'folder_mime_type'):
                 folder_mime = pair_client.folder_mime_type
+            same_content = await self._same_content(
+                ps, local_root, local_files, remote_files, stored_entries,
+                algorithm=getattr(pair_client, "hash_algorithm", None) or "md5",
+                folder_mime=folder_mime,
+            )
             actions = plan_initial_sync(
                 local_files,
                 remote_files,
@@ -471,6 +476,9 @@ class SyncEngine:
                 folder_mime=folder_mime,
                 convert_native_docs=convert_native and getattr(pair_client, 'supports_export', False),
                 stored_entries=stored_entries,
+                hash_field=ps.hash_field,
+                same_content=same_content,
+                hold_conflicts=(ps.pair.conflict_strategy or self._config.sync.conflict_strategy) == "ask_user",
             )
 
             # Apply advanced sync rules
@@ -638,6 +646,48 @@ class SyncEngine:
                 action="sync", path="", pair_id=pair_id,
                 status="error", detail=f"Sync failed: {exc}",
             ))
+
+    async def _same_content(
+        self,
+        ps: PairStatus,
+        local_root: Path,
+        local_files: dict,
+        remote_files: list[dict],
+        stored_entries: dict[str, SyncEntry],
+        *,
+        algorithm: str,
+        folder_mime: str | None,
+    ) -> dict[str, bool]:
+        """Compare file contents where the stored base cannot decide (#76).
+
+        Only for files on both sides with no usable base, or with both sides
+        changed. MD5 providers compare the scanner's MD5; the others hash the
+        local file with the provider's algorithm, since an MD5 never equals a
+        content_hash, quickXorHash or sha1.
+        """
+        from cloud_drive_sync.local.hasher import compute_hash, hashes_match
+        from cloud_drive_sync.sync.planner import _is_folder, _is_hidden, needs_content_check
+
+        remote_by_path = {rf.get("relativePath", rf.get("name", "")): rf for rf in remote_files}
+        result: dict[str, bool] = {}
+        for path, local in local_files.items():
+            remote = remote_by_path.get(path)
+            if remote is None or local.is_dir or _is_hidden(path):
+                continue
+            if _is_folder(remote.get("mimeType", ""), folder_mime):
+                continue
+            remote_hash = remote.get(ps.hash_field)
+            if not remote_hash or not needs_content_check(local, remote_hash, stored_entries.get(path)):
+                continue
+            if algorithm == "md5":
+                result[path] = hashes_match("md5", local.md5, remote_hash)
+                continue
+            try:
+                local_hash = await compute_hash(local_root / path, algorithm)
+            except (OSError, ValueError):
+                continue  # unknown: the planner falls back to a conflict
+            result[path] = hashes_match(algorithm, local_hash, remote_hash)
+        return result
 
     async def _start_continuous(self, ps: PairStatus) -> None:
         """Start the watcher and poller loops for continuous sync, once per pair.
